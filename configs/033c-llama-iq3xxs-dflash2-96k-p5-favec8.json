@@ -1,0 +1,71 @@
+{
+  "name": "033c-llama-iq3xxs-dflash2-96k-p5-favec8",
+  "base_url": "http://127.0.0.1:8000",
+  "model": "RVN-GSQ-RCO-IQ3_XXS",
+  "launch": [
+    "env",
+    "GGML_CUDA_FA_VEC_QUANT_MAX_Q=8",
+    "bash",
+    "/home/para/llm-engine/scripts/launch_llama.sh",
+    "-m",
+    "/home/para/llm-engine/models/gguf/RVN-GSQ-RCO-IQ3_XXS.gguf",
+    "-a",
+    "RVN-GSQ-RCO-IQ3_XXS",
+    "-ngl",
+    "99",
+    "-fit",
+    "off",
+    "-ot",
+    "token_embd\\.weight=CPU",
+    "-c",
+    "98304",
+    "-ub",
+    "512",
+    "-np",
+    "1",
+    "-fa",
+    "on",
+    "-ctk",
+    "q4_0",
+    "-ctv",
+    "q4_0",
+    "-md",
+    "/home/para/llm-engine/models/gguf/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+    "-ngld",
+    "99",
+    "--spec-type",
+    "draft-dflash2",
+    "--spec-draft-n-max",
+    "7",
+    "--spec-draft-n-ubatch",
+    "32",
+    "--reasoning-format",
+    "deepseek"
+  ],
+  "stop": [
+    "bash",
+    "/home/para/llm-engine/scripts/stop_server.sh"
+  ],
+  "health_timeout_s": 120,
+  "concurrency": 1,
+  "prefill_lengths": [
+    4096,
+    32768
+  ],
+  "extra_body": {
+    "chat_template_kwargs": {
+      "enable_thinking": false
+    }
+  },
+  "temperature": 0.6,
+  "memory": {
+    "cap_gib": 14.0,
+    "probe": [
+      "bash",
+      "/home/para/llm-engine/scripts/mem_probe.sh",
+      "qwen38-engine"
+    ],
+    "interval_s": 2
+  },
+  "require_ac": true
+}

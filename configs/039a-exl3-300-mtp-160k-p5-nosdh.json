@@ -1,0 +1,36 @@
+{
+  "name": "039a-exl3-300-mtp-160k-p5-nosdh",
+  "base_url": "http://127.0.0.1:8000",
+  "model": "0bserverx-Qwen3.8-27B-RVN-MTP-EXL3-3.00bpw",
+  "launch": [
+    "bash",
+    "/home/para/llm-engine/scripts/launch_tabby.sh",
+    "/home/para/llm-engine/configs/tabby/039a-exl3-300-mtp-160k-p5-nosdh.yml"
+  ],
+  "stop": [
+    "bash",
+    "/home/para/llm-engine/scripts/stop_server.sh"
+  ],
+  "health_timeout_s": 45,
+  "concurrency": 1,
+  "prefill_lengths": [
+    4096,
+    32768
+  ],
+  "extra_body": {
+    "chat_template_kwargs": {
+      "enable_thinking": false
+    }
+  },
+  "temperature": 0.6,
+  "memory": {
+    "cap_gib": 14.0,
+    "probe": [
+      "bash",
+      "/home/para/llm-engine/scripts/mem_probe.sh",
+      "qwen38-engine"
+    ],
+    "interval_s": 2
+  },
+  "require_ac": true
+}

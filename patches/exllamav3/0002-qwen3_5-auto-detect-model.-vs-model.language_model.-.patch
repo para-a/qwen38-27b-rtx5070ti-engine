@@ -1,0 +1,33 @@
+From 7cc1d44ebb27ad6d42a364e061e6ebcbdaa09c0a Mon Sep 17 00:00:00 2001
+From: para <para@localhost>
+Date: Fri, 27 Nov 2026 04:22:31 +0100
+Subject: [PATCH 2/6] qwen3_5: auto-detect model.* vs model.language_model.*
+ key prefix for text-only Qwen3_5ForCausalLM
+
+---
+ exllamav3/architecture/qwen3_5.py | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/exllamav3/architecture/qwen3_5.py b/exllamav3/architecture/qwen3_5.py
+index 944f996..9d57d36 100644
+--- a/exllamav3/architecture/qwen3_5.py
++++ b/exllamav3/architecture/qwen3_5.py
+@@ -537,9 +537,14 @@ class Qwen3_5Model(Qwen3_5BaseModel):
+         config: Qwen3_5Config,
+         **kwargs
+     ):
++        key_prefix = (
++            "model.language_model"
++            if config.stc.has_tensor("model.language_model.layers.0.input_layernorm.weight")
++            else "model"
++        )
+         super().__init__(
+             config = config,
+-            key_prefix = "model.language_model",
++            key_prefix = key_prefix,
+             use_moe = False,
+             **kwargs,
+         )
+-- 
+2.56.1
+

@@ -1,0 +1,195 @@
+From 16208763aaae1e8aa8ba22fb708253296c31cfcc Mon Sep 17 00:00:00 2001
+From: para <para@localhost>
+Date: Mon, 30 Nov 2026 16:18:11 +0100
+Subject: [PATCH 4/6] Fix 384 MiB GDN qkvz_carrier leak and add per-R<=2 INT8
+ GEMV bypass for mgemm
+
+---
+ .../exllamav3_ext/libtorch/attention.cpp      | 21 +++++++++++++------
+ .../libtorch/gated_delta_net.cpp              | 12 ++++++++---
+ exllamav3/exllamav3_ext/libtorch/mlp.cpp      |  9 ++++++--
+ .../exllamav3_ext/quant/exl3_gemv_int8.cu     | 14 +++++++++++++
+ .../exllamav3_ext/quant/exl3_gemv_int8.cuh    |  4 ++++
+ 5 files changed, 49 insertions(+), 11 deletions(-)
+
+diff --git a/exllamav3/exllamav3_ext/libtorch/attention.cpp b/exllamav3/exllamav3_ext/libtorch/attention.cpp
+index 556f2e5..42b9e07 100644
+--- a/exllamav3/exllamav3_ext/libtorch/attention.cpp
++++ b/exllamav3/exllamav3_ext/libtorch/attention.cpp
+@@ -6,6 +6,7 @@
+ #include "../util.h"
+ #include "../util.cuh"
+ #include "../quant/exl3_gemm.cuh"
++#include "../quant/exl3_gemv_int8.cuh"
+ #include "../hgemm.cuh"
+ #include "../rope.cuh"
+ #include "../cache/q_cache.cuh"
+@@ -421,7 +422,9 @@ void BC_Attention::run_gr
+ {
+     cudaStream_t stream = graph ? graph->capture_stream : at::cuda::getCurrentCUDAStream().stream();
+     int R = bsz * q_len;
+-    bool use_mgemm = kv_ptrs_trellis.has_value() && (R <= 32 || !k_proj);
++    int dev = x.get_device();
++    bool use_mgemm = kv_ptrs_trellis.has_value() &&
++                     (!k_proj || (R <= 32 && !exl3_mgemm_int8_bypass(R, kv_K, kv_mul1, dev)));
+     TORCH_CHECK(use_mgemm || (k_proj && (v_proj || use_k_as_v)), "BC_Attention: no k/v projection path for this batch shape");
+ 
+     at::Tensor xh_flat = xh.view({-1});
+@@ -440,8 +443,10 @@ void BC_Attention::run_gr
+ 
+     // Q (and gate) projections into the static buffers
+     at::Tensor xh_q = xh_flat.narrow(0, 0, (int64_t) R * hs).view({R, hs});
+-    bool use_qg_mgemm = gate_mode == 2 && qg_ptrs_trellis.has_value() && R <= 32;
+-    bool use_qkv = qkv_ptrs_trellis.has_value() && R <= 32;
++    bool use_qg_mgemm = gate_mode == 2 && qg_ptrs_trellis.has_value() && R <= 32 &&
++                        !(q_proj && g_proj && exl3_mgemm_int8_bypass(R, qg_K, qg_mul1, dev));
++    bool use_qkv = qkv_ptrs_trellis.has_value() && R <= 32 &&
++                   !(q_proj && k_proj && v_proj && exl3_mgemm_int8_bypass(R, qkv_K, qkv_mul1, dev));
+     if (use_qkv)
+     {
+         // Q, K, V (and a quantized full gate) as one sliced mgemm; the K/V section below is
+@@ -898,8 +903,11 @@ void BC_Attention::run
+     }
+ 
+     int R = bsz * q_len;
+-    bool use_mgemm = kv_ptrs_trellis.has_value() && (R <= 32 || !k_proj);
+-    bool use_qg_mgemm = gate_mode == 2 && qg_ptrs_trellis.has_value() && R <= 32;
++    int dev = x.get_device();
++    bool use_mgemm = kv_ptrs_trellis.has_value() &&
++                     (!k_proj || (R <= 32 && !exl3_mgemm_int8_bypass(R, kv_K, kv_mul1, dev)));
++    bool use_qg_mgemm = gate_mode == 2 && qg_ptrs_trellis.has_value() && R <= 32 &&
++                        !(q_proj && g_proj && exl3_mgemm_int8_bypass(R, qg_K, qg_mul1, dev));
+ 
+     std::vector<PPTR> params;
+     params.reserve(40);
+@@ -912,7 +920,8 @@ void BC_Attention::run
+     if (staged)
+         params.emplace_back(GP_copy2d_src, (void*) x.data_ptr());
+ 
+-    bool use_qkv = qkv_ptrs_trellis.has_value() && R <= 32;
++    bool use_qkv = qkv_ptrs_trellis.has_value() && R <= 32 &&
++                   !(q_proj && k_proj && v_proj && exl3_mgemm_int8_bypass(R, qkv_K, qkv_mul1, dev));
+ 
+     // Q / gate projections (an fp16 gate is a cublas node with no patchable sites)
+     if (use_qkv)
+diff --git a/exllamav3/exllamav3_ext/libtorch/gated_delta_net.cpp b/exllamav3/exllamav3_ext/libtorch/gated_delta_net.cpp
+index 7d2a478..c82c901 100644
+--- a/exllamav3/exllamav3_ext/libtorch/gated_delta_net.cpp
++++ b/exllamav3/exllamav3_ext/libtorch/gated_delta_net.cpp
+@@ -6,6 +6,7 @@
+ #include "../util.h"
+ #include "../hgemm.cuh"
+ #include "../quant/exl3_gemm.cuh"
++#include "../quant/exl3_gemv_int8.cuh"
+ #include "../gdn.cuh"
+ #include "../add.cuh"
+ 
+@@ -206,7 +207,10 @@ void BC_GatedDeltaNetSplit::set_qkvz_bundle
+     qkvz_n_stride = meta.select(0, 3).contiguous().to(dev);
+     qkvz_had_src = meta.select(0, 4).contiguous().to(dev);
+     int width = meta[2][0].item<int>();
+-    qkvz_carrier = at::empty({slices, MAX_BSZ * MAX_QLEN, width}, at::TensorOptions().dtype(at::kFloat).device(dev));
++    // Sliced mode writes every slice through s.qkvz_c_ptrs, so the carrier is never touched and
++    // can be zero-stride expanded (matching BC_Attention::set_qkv_bundle; saves 8 MiB/layer = 384 MiB on 48 GDN layers)
++    qkvz_carrier = at::empty({1, 1, 1}, at::TensorOptions().dtype(at::kFloat).device(dev))
++        .expand({slices, MAX_BSZ * MAX_QLEN, width});
+     qkvz_ptrs_trellis = std::move(ptrs_trellis);
+     qkvz_ptrs_suh = std::move(ptrs_suh);
+     qkvz_ptrs_svh = std::move(ptrs_svh);
+@@ -231,7 +235,8 @@ void BC_GatedDeltaNetSplit::run_bszN_gr
+ )
+ {
+     int R = (int) (x.size(0) * x.size(1));
+-    bool use_qkvz = qkvz_ptrs_trellis.has_value() && !kda && R <= 32;
++    bool use_qkvz = qkvz_ptrs_trellis.has_value() && !kda && R <= 32 &&
++                    !exl3_mgemm_int8_bypass(R, qkvz_K, qkvz_mul1, x.get_device());
+ 
+     // qkv/z projections: bypass BC_LinearEXL3::run_gr, which hard-refuses graph capture above 1
+     // row -- call exl3_gemm_gr directly with this slot's own xh scratch instead, exactly like
+@@ -394,7 +399,8 @@ void BC_GatedDeltaNetSplit::run_bszN
+             PPTR(GP_gdn_rule_slots, (void*) slots_scan.data_ptr()),
+             PPTR(GP_gemm_C,         (void*) y.data_ptr())           // o_proj output
+         };
+-    else if (qkvz_ptrs_trellis.has_value() && (int) (x.size(0) * x.size(1)) <= 32)
++    else if (qkvz_ptrs_trellis.has_value() && (int) (x.size(0) * x.size(1)) <= 32 &&
++             !exl3_mgemm_int8_bypass((int) (x.size(0) * x.size(1)), qkvz_K, qkvz_mul1, x.get_device()))
+         args = std::vector<PPTR>
+         {
+             PPTR(GP_mgemm_A,        (void*) x.data_ptr()),          // sliced qkv+z bundle input
+diff --git a/exllamav3/exllamav3_ext/libtorch/mlp.cpp b/exllamav3/exllamav3_ext/libtorch/mlp.cpp
+index 9ec9215..e8afc0b 100644
+--- a/exllamav3/exllamav3_ext/libtorch/mlp.cpp
++++ b/exllamav3/exllamav3_ext/libtorch/mlp.cpp
+@@ -6,6 +6,7 @@
+ #include "../util.h"
+ #include "../hgemm.cuh"
+ #include "../quant/exl3_gemm.cuh"
++#include "../quant/exl3_gemv_int8.cuh"
+ #include "../activation.cuh"
+ #include "../add.cuh"
+ 
+@@ -29,7 +30,9 @@ void BC_GatedMLP::run_bszN_gr
+     at::Tensor a_n       = a.slice(1, 0, num_tokens);
+     at::Tensor down_xh_n = down_xh.slice(1, 0, num_tokens);
+ 
+-    if (gu_ptrs_trellis)
++    bool use_gu_mgemm = gu_ptrs_trellis.has_value() &&
++                        !(gate && up && exl3_mgemm_int8_bypass(num_tokens, gu_K, gu_mul1, x.get_device()));
++    if (use_gu_mgemm)
+     {
+         exl3_mgemm_gr
+         (
+@@ -114,7 +117,9 @@ void BC_GatedMLP::run_bszN
+         }
+ 
+         std::vector<PPTR> args;
+-        if (gu_ptrs_trellis)
++        bool use_gu_mgemm = gu_ptrs_trellis.has_value() &&
++                            !(gate && up && exl3_mgemm_int8_bypass(num_tokens, gu_K, gu_mul1, x.get_device()));
++        if (use_gu_mgemm)
+         {
+             args.emplace_back(GP_mgemm_A, (void*) x.data_ptr());
+         }
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_gemv_int8.cu b/exllamav3/exllamav3_ext/quant/exl3_gemv_int8.cu
+index 5f90954..0204806 100644
+--- a/exllamav3/exllamav3_ext/quant/exl3_gemv_int8.cu
++++ b/exllamav3/exllamav3_ext/quant/exl3_gemv_int8.cu
+@@ -57,6 +57,20 @@ int exl3_gemv_int8_max_k(int device)
+     return (cc == CC_HOPPER || cc == CC_BLACKWELL) ? 6 : 5;
+ }
+ 
++bool exl3_mgemm_int8_bypass(int R, float K, bool mul1, int device)
++{
++    static const int env = [] {
++        const char* e = getenv("EXL3_MGEMM_INT8_BYPASS");
++        return e ? atoi(e) : 1;
++    }();
++    if (!env || !mul1 || R <= 0 || R > 2 || !exl3_gemv_int8_enabled()) return false;
++    int K2 = (int) (K * 2.0f + 0.5f);
++    bool half_k = (K2 & 1) != 0;
++    int Ki = K2 >> 1;
++    if (half_k) return Ki >= 1 && Ki <= 3;
++    return Ki >= 1 && Ki <= exl3_gemv_int8_max_k(device);
++}
++
+ struct GemvInt8Workspace
+ {
+     int* ws = nullptr;
+diff --git a/exllamav3/exllamav3_ext/quant/exl3_gemv_int8.cuh b/exllamav3/exllamav3_ext/quant/exl3_gemv_int8.cuh
+index ed47919..5530f29 100644
+--- a/exllamav3/exllamav3_ext/quant/exl3_gemv_int8.cuh
++++ b/exllamav3/exllamav3_ext/quant/exl3_gemv_int8.cuh
+@@ -18,6 +18,10 @@ bool exl3_gemv_int8_enabled();
+ // bound to Python so the mgemm fusion heuristic can mirror the gate
+ int exl3_gemv_int8_max_k(int device);
+ 
++// Whether a fused exl3_mgemm bundle should step aside for per-matrix exl3_gemv_int8_sq launches
++// (R <= 2 on mul1 tensors handled by the sq path; R >= 3 keeps fused exl3_mgemm for spec verify).
++bool exl3_mgemm_int8_bypass(int R, float K, bool mul1, int device);
++
+ // Returns true if the operation was handled (false -> caller should fall through to the regular kernel)
+ bool exl3_gemv_int8
+ (
+-- 
+2.56.1
+

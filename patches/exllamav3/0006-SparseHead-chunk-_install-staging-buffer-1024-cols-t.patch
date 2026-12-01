@@ -1,0 +1,48 @@
+From 13dad37131933969d577988b2bbc41174804a490 Mon Sep 17 00:00:00 2001
+From: para <para@localhost>
+Date: Tue, 1 Dec 2026 16:23:13 +0100
+Subject: [PATCH 6/6] SparseHead: chunk _install staging buffer (1024 cols) to
+ eliminate 150 MiB startup OOM spike
+
+---
+ exllamav3/modules/sparse_head.py | 20 ++++++++++++++------
+ 1 file changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/exllamav3/modules/sparse_head.py b/exllamav3/modules/sparse_head.py
+index 14f6b13..08686ad 100644
+--- a/exllamav3/modules/sparse_head.py
++++ b/exllamav3/modules/sparse_head.py
+@@ -378,16 +378,24 @@ class SparseHead:
+             self.member[old] = -1
+         self.cols[slots] = ids
+         self.member[ids] = slots
+-        w = torch.empty((self.k, ids.numel()), dtype = torch.half, device = self.device)
+-        self.linear.inner.reconstruct_columns(ids, w)
+-        self.weight[:, slots] = w
++        chunk = 1024
++        n_ids = ids.numel()
++        w = torch.empty((self.k, min(n_ids, chunk)), dtype = torch.half, device = self.device)
++        for off in range(0, n_ids, chunk):
++            end = min(off + chunk, n_ids)
++            w_sub = w[:, :end - off]
++            self.linear.inner.reconstruct_columns(ids[off:end], w_sub)
++            self.weight[:, slots[off:end]] = w_sub
++        del w
+         if self.bias is not None:
+             self.bias[slots] = self.full_bias[ids].float()
+         if self.emb_rows is not None:
+             # The module's own forward, so scaling and normalization come along; ids go through the host as
+-            # the table lookup requires, once per installed column
+-            rows = self.embedding.forward(ids.cpu().view(1, -1), {}, out_dtype = torch.half)
+-            self.emb_rows[slots] = rows.view(-1, self.emb_dim).to(self.device)
++            # the table lookup requires, once per installed column (chunked to avoid a full-capacity GPU spike)
++            for off in range(0, n_ids, chunk):
++                end = min(off + chunk, n_ids)
++                rows = self.embedding.forward(ids[off:end].cpu().view(1, -1), {}, out_dtype = torch.half)
++                self.emb_rows[slots[off:end]] = rows.view(-1, self.emb_dim).to(self.device)
+         self.n_active = max(self.n_active, top)
+         self.swapped += ids.numel()
+ 
+-- 
+2.56.1
+

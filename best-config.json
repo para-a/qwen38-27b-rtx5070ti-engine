@@ -1,0 +1,167 @@
+{
+  "champion_default": {
+    "mode": "fast",
+    "command": "qwen-serve --mode fast",
+    "engine": "llama.cpp (custom-rtx5070ti @ 7157581, CUDA 13.0 sm_120a inside frozen qwen38-engine container)",
+    "model": "0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored (RVN-GSQ-RCO-IQ3_XXS.gguf)",
+    "drafter": "incoai/Qwen3.8-27B-DFlash2 (Q4_K_M, block_size=8)",
+    "context_tokens": 98304,
+    "kv_cache": "q4_0 / q4_0 (native in-place Tensor-Core MMA FA, GGML_CUDA_FA_VEC_QUANT_MAX_Q=2)",
+    "metrics": {
+      "c1_decode_nothink_tok_s": 125.41,
+      "c1_decode_python_peak_tok_s": 186.32,
+      "c1_decode_think_tok_s": 112.87,
+      "prefill_4k_tok_s": 1760.3,
+      "prefill_32k_tok_s": 1658.1,
+      "prefill_93k_needle_tok_s": 1085.3,
+      "ttft_short_ms": 88.2,
+      "startup_s": 8.2,
+      "peak_vram_gib": 13.03,
+      "verified_needle_tokens": 92573,
+      "quality_gates": "6/6 PASS"
+    }
+  },
+  "engines": {
+    "llama_cpp": {
+      "branch": "custom-rtx5070ti",
+      "head": "7157581",
+      "upstream_base": "a07831a",
+      "commits": [
+        "ef7c1d4: Blackwell mmq-few INT8 MMA decoders (IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS) + RTX 5070 Ti thresholds",
+        "7c3f449: Half-LUT LDG.E.64 + warp shuffle for IQ2/IQ3_XXS mmq-few",
+        "69b2660: DFlash2 unused anchor-row skip before lm_head & top-k",
+        "e351b4f: GGML_CUDA_FA_VEC_QUANT_MAX_Q knob",
+        "172def9: Q2_K INT8 MMA decoder + L2::256B streaming cp.async prefetch",
+        "7157581: Native in-place Q4_0 KV Tensor-Core fattn-mma-f16 (DKQ=256, DV=256, zero F16 scratchpad)"
+      ]
+    },
+    "exllamav3": {
+      "branch": "custom-rtx5070ti",
+      "head": "13dad37",
+      "upstream_base": "8c593e4 (v1.6.7)",
+      "commits": [
+        "8e22a1a: Enable Qwen3_5MTPModel on text-only Qwen3_5ForCausalLM",
+        "7cc1d44: Auto-detect model.* vs model.language_model.* key prefix",
+        "c08d7a6: Normalize float32 GDN dt_bias and conv1d_weight to bfloat16",
+        "1620876: Fix 384 MiB GDN qkvz_carrier leak + per-R<=2 INT8 GEMV bypass for mgemm",
+        "a1b04b6: SparseHead reconstruct_columns max_blocks 64->8",
+        "13dad37: SparseHead chunk _install staging buffer (1024 cols, -150 MiB startup spike)"
+      ],
+      "sparse_head_profile": "/home/para/llm-engine/box-home/.cache/exllamav3/token_stats/e431518ee9ad94cd.pt"
+    },
+    "tabbyapi": {
+      "branch": "custom-rtx5070ti",
+      "head": "d5ed1fe"
+    }
+  },
+  "verified_modes": {
+    "fast": {
+      "run_id": "033d / 033b",
+      "engine": "llama.cpp @ 7157581",
+      "quant": "GSQ-RCO IQ3_XXS + DFlash2 Q4_K_M",
+      "ctx": 98304,
+      "c1_tok_s": 125.41,
+      "think_tok_s": 112.87,
+      "python_tok_s": 186.32,
+      "prefill_4k_tok_s": 1760.3,
+      "prefill_32k_tok_s": 1658.1,
+      "prefill_max_needle_tok_s": 1085.3,
+      "vram_gib": 13.03,
+      "needle_tokens": 92573,
+      "gate": "6/6 PASS"
+    },
+    "max-iq": {
+      "run_id": "036",
+      "engine": "llama.cpp @ 7157581",
+      "quant": "GSQ-RCO IQ3_S-mtp4 (+0.95% PPL)",
+      "ctx": 65536,
+      "c1_tok_s": 96.27,
+      "python_tok_s": 137.32,
+      "prefill_4k_tok_s": 1777.1,
+      "prefill_32k_tok_s": 1658.9,
+      "prefill_max_needle_tok_s": 1138.4,
+      "vram_gib": 13.12,
+      "needle_tokens": 61724,
+      "gate": "6/6 PASS"
+    },
+    "exl3-maxiq": {
+      "run_id": "038a",
+      "engine": "ExLlamaV3 @ 13dad37 + TabbyAPI",
+      "quant": "EXL3 3.45bpw + DFlash2-4.0bpw (seeded sdh=16384)",
+      "ctx": 32768,
+      "c1_tok_s": 119.21,
+      "python_tok_s": 195.21,
+      "prefill_4k_tok_s": 1042.9,
+      "prefill_24k_tok_s": 1029.5,
+      "vram_gib": 13.73,
+      "needle_tokens": 30927,
+      "gate": "6/6 PASS"
+    },
+    "exl3-fast": {
+      "run_id": "037e / 037c",
+      "engine": "ExLlamaV3 @ 13dad37 + TabbyAPI",
+      "quant": "EXL3 3.00bpw + DFlash2-4.0bpw (cs=1024, seeded sdh=16384)",
+      "ctx": 98304,
+      "c1_tok_s": 115.52,
+      "think_tok_s": 96.41,
+      "python_tok_s": 183.24,
+      "prefill_4k_tok_s": 1667.5,
+      "prefill_32k_tok_s": 1759.1,
+      "vram_gib": 13.52,
+      "needle_tokens": 92573,
+      "gate": "6/6 PASS"
+    },
+    "long": {
+      "run_id": "039c",
+      "engine": "ExLlamaV3 @ 13dad37 + TabbyAPI",
+      "quant": "EXL3 3.00bpw + native MTP (sdh=0, R<=2 INT8 GEMV bypass)",
+      "ctx": 163840,
+      "c1_tok_s": 94.59,
+      "python_tok_s": 118.31,
+      "prefill_4k_tok_s": 1298.3,
+      "prefill_32k_tok_s": 1441.1,
+      "vram_gib": 13.38,
+      "needle_tokens": 154123,
+      "gate": "6/6 PASS"
+    },
+    "llama-long": {
+      "run_id": "034",
+      "engine": "llama.cpp @ 7157581",
+      "quant": "GSQ-RCO IQ3_XXS-mtp4 (q4_0 KV MMA)",
+      "ctx": 163840,
+      "c1_tok_s": 99.0,
+      "python_tok_s": 121.31,
+      "prefill_4k_tok_s": 1669.1,
+      "prefill_32k_tok_s": 1549.2,
+      "prefill_max_needle_tok_s": 719.2,
+      "vram_gib": 13.45,
+      "needle_tokens": 154123,
+      "gate": "6/6 PASS"
+    },
+    "256k": {
+      "run_id": "040",
+      "engine": "ExLlamaV3 @ 13dad37 + TabbyAPI",
+      "quant": "EXL3 3.00bpw non-spec (3,2 KV, R<=2 INT8 GEMV bypass)",
+      "ctx": 262144,
+      "c1_tok_s": 56.28,
+      "prefill_4k_tok_s": 1069.5,
+      "prefill_32k_tok_s": 994.7,
+      "vram_gib": 13.42,
+      "needle_tokens": 246438,
+      "gate": "6/6 PASS"
+    },
+    "llama-256k": {
+      "run_id": "035b",
+      "engine": "llama.cpp @ 7157581",
+      "quant": "GSQ-RCO IQ2_S non-spec (q4_0 KV MMA, -ub 256/128)",
+      "ctx": 262144,
+      "c1_tok_s": 63.32,
+      "prefill_4k_tok_s": 1742.3,
+      "prefill_32k_tok_s": 1617.6,
+      "prefill_216k_needle_tok_s": 612.0,
+      "vram_gib": 13.58,
+      "needle_tokens": 246438,
+      "gate": "6/6 PASS"
+    }
+  }
+}

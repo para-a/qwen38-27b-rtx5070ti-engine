@@ -1,0 +1,253 @@
+# Qwen3.8-27B Personalized Blackwell (`sm_120`) Local Inference Engine
+
+A self-contained, update-proof, custom-kernel local LLM serving stack engineered specifically for **`0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored` (RVN)** on an **NVIDIA GeForce RTX 5070 Ti (16 GB GDDR7, Blackwell `sm_120`, 70 SMs)** + **AMD Ryzen 7 9850X3D** running CachyOS Linux (Hyprland / Caelestia desktop).
+
+Built through systematic, noise-controlled hill-climbing following [`sybil-solutions/inference-optimisation-skill`](https://github.com/sybil-solutions/inference-optimisation-skill), this project combines **two custom-patched CUDA inference engines** inside a frozen **`paru -Syu`-immune** container, custom Colab-quantized `EXL3` weights with grafted native `MTP`, local `DFlash2` block-diffusion drafting, and **12 custom Blackwell `sm_120` kernel and memory patches** (`6` on `llama.cpp`, `6` on `ExLlamaV3`) plus a corpus-frequency-seeded `SparseHead` shortlist inspired by [`tensorfish/squid5090`](https://github.com/tensorfish/squid5090).
+
+### Headline Achievements (Strict `<= 14.0 GiB` Model VRAM Cap, `0` Host Swap)
+
+| Metric | Baseline (`000`) | Phase 5 Champion | Net Gain |
+| :--- | ---: | ---: | ---: |
+| **Single-User Decode (`c1`, Thinking OFF)** | `56.20 tok/s` | **`125.41 tok/s`** (`186–221 tok/s` Python) | **`2.23×` (+123.2%)** |
+| **Single-User Decode (`c1`, Thinking ON)** | — | **`112.87 tok/s`** (`fast`) / **`96.41 tok/s`** (`exl3-fast`) | Verified separately |
+| **Max-IQ `EXL3 3.45 bpw` Decode (`32K`)** | `98.06 tok/s` (Ph. 4) | **`119.21 tok/s`** (`195.2 tok/s` Python) | **`+21.6%`** |
+| **Full Native `262,144` Context Decode** | `47.11 tok/s` (`EXL3`) | **`63.32 tok/s`** (`llama-256k`) / **`56.28 tok/s`** (`EXL3 3.00`) | **`+19.5%`** on EXL3 (`99%` of ceiling!) |
+| **93K Needle Ingestion (`llama.cpp` `fast`)** | `266.1 tok/s` (`347.9s`) | **`1,085.3 tok/s` (`85.3s`)** | **`4.08×` faster** |
+| **154K Needle Ingestion (`llama-long`)** | `172.0 tok/s` (`806.7s`) | **`719.2 tok/s` (`214.3s`)** | **`4.18×` faster** |
+| **216K–246K Needle Ingestion (`llama-256k`)** | `96.6–118.2 tok/s` (`1,826–2,552s`) | **`612.0 tok/s` (`352.6s` @ 216K; `786 tok/s` @ 131K)** | **`5.18×` faster** |
+| **VRAM Reclaimed by Custom Patches** | — | **`-384 MiB` (`ExLlamaV3`) / `-430 to -1,024 MiB` (`llama.cpp`)** | Zero F16 KV scratchpad |
+| **Quality & Full-Context Needle Gates** | — | **6/6 PASS** on all 8 modes (up to `246,438` real tokens) | `3/3` needles recalled |
+
+---
+
+## 1. Quick Start
+
+Host wrappers are symlinked into `~/.local/bin/` (`qwen-serve` and `qwen-stop`):
+
+```bash
+# Start the default overall champion (Track B `fast`: 125.4 tok/s, 96K ctx, 13.03 GiB)
+qwen-serve
+
+# Switch modes cleanly (automatically stops any prior server & adapts to live desktop VRAM)
+qwen-serve --mode exl3-maxiq   # Highest EXL3 precision (3.45 bpw + DFlash2, 119.2 tok/s, 32K)
+qwen-serve --mode exl3-fast    # Fast EXL3 3.00 bpw + DFlash2 (115.5 tok/s, 1759 prefill, 96K)
+qwen-serve --mode max-iq       # Highest GGUF IQ3_S precision (+0.95% PPL, 96.3 tok/s, 64K)
+qwen-serve --mode llama-long   # 160K ctx + MTP4 (99.0 tok/s decode, 719 tok/s @ 154K)
+qwen-serve --mode long         # 160K ctx EXL3 3.00 bpw + MTP (94.6 tok/s, 808 tok/s @ 93K)
+qwen-serve --mode 256k         # Full native 262,144 ctx at 3.00 bpw EXL3 (56.3 tok/s)
+qwen-serve --mode llama-256k   # Full native 262,144 ctx at IQ2_S (63.3 tok/s, 612 tok/s @ 216K)
+
+# Override context window, DDR5 prompt cache (default 12288 MiB), or port explicitly
+qwen-serve --mode fast --ctx 65536 --cache-ram 12288 --port 8000
+
+# Check server health, loaded model, temperature, power & VRAM
+qwen-serve --status
+
+# Stop server and ensure host power profile is restored to `balanced`
+qwen-stop
+```
+
+### Browser Chat UI & OpenAI-Compatible API
+
+- **Browser Chat UI (all 8 modes):** Open **`http://127.0.0.1:8000/`** in your browser (serves `llama.cpp`'s built-in Llama Chat on Track B, and redirects to TabbyAPI's built-in chat client `/ui/` + `/ui/status` on Track A).
+- **OpenAI API Base URL (for apps/clients/curl):** `http://127.0.0.1:8000/v1` (note: `/v1` is an API prefix for `/v1/models` and `/v1/chat/completions`, not a browser webpage).
+
+```bash
+# Thinking OFF (fast direct answers)
+curl -s http://127.0.0.1:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "Qwen3.8-27B-RVN-fast",
+    "messages": [{"role": "user", "content": "Write a concise Python quicksort."}],
+    "temperature": 0.6,
+    "max_tokens": 512,
+    "chat_template_kwargs": {"enable_thinking": false}
+  }'
+
+# Thinking ON (deep reasoning in `<think>...</think>` / `reasoning_content`)
+curl -s http://127.0.0.1:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "Qwen3.8-27B-RVN-fast",
+    "messages": [{"role": "user", "content": "Prove sqrt(2) is irrational."}],
+    "temperature": 0.6,
+    "max_tokens": 1024,
+    "chat_template_kwargs": {"enable_thinking": true}
+  }'
+```
+
+---
+
+## 2. All 8 Serving Modes (Complete Phase 5 Benchmarks)
+
+All decode speeds are **medians of 6 diverse prompts** (Python, C++, creative prose, reasoning, bash, JSON) at `temperature=0.6`, measured with GPU power profile locked to `performance` and restored to `balanced` afterward. **Thinking OFF** and **Thinking ON** are always measured and reported separately.
+
+| Mode (`--mode`) | Track / Engine | Quantization & Drafter | Max Ctx | `c1` Decode OFF (Py Peak) | `c1` Decode ON | Prefill 4K / 32K | Long-Ctx Needle Speed | Peak Model VRAM | Quality Gate |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`fast`** *(default)* | Track B (`llama.cpp @ 7157581`) | `GSQ-RCO IQ3_XXS` + `DFlash2 Q4_K_M` (`q4_0` KV MMA) | **96K** | **`125.41`** (`186.3`) | **`112.87`** | **`1,760 / 1,658`** | **`1,085 tok/s`** (`92.6K`, `85.3s`) | **`13.03 GiB`** | **6/6 PASS** (`3/3`) |
+| **`exl3-maxiq`** | Track A (`ExLlamaV3 @ 13dad37`) | `EXL3 3.45 bpw` + `DFlash2 4.0 bpw` (seeded `sdh=16k`) | **32K** | **`119.21`** (`195.2`) | — | `1,043 / 1,030`* | `869 tok/s` (`30.9K`) | `13.73 GiB` | **6/6 PASS** (`3/3`) |
+| **`exl3-fast`** | Track A (`ExLlamaV3 @ 13dad37`) | `EXL3 3.00 bpw` + `DFlash2 4.0 bpw` (`cs=1024`, `sdh=16k`) | **96K** | **`115.52`** (`183.2`) | **`96.41`** | **`1,668 / 1,759`** | `1,138 tok/s` (`92.6K`, `81.3s`) | `13.52 GiB` | **6/6 PASS** (`3/3`) |
+| **`llama-long`** | Track B (`llama.cpp @ 7157581`) | `GSQ-RCO IQ3_XXS-mtp4` (`q4_0` KV MMA) | **160K** | **`99.00`** (`121.3`) | — | **`1,669 / 1,549`** | **`719 tok/s`** (`154.1K`, `214.3s`) | `13.45 GiB` | **6/6 PASS** (`3/3`) |
+| **`max-iq`** | Track B (`llama.cpp @ 7157581`) | `GSQ-RCO IQ3_S-mtp4` (`+0.95%` PPL, `q4_0` KV MMA) | **64K** | **`96.27`** (`137.3`) | — | **`1,777 / 1,659`** | **`1,138 tok/s`** (`61.7K`, `54.2s`) | **`13.12 GiB`** | **6/6 PASS** (`3/3`) |
+| **`long`** | Track A (`ExLlamaV3 @ 13dad37`) | `EXL3 3.00 bpw` + native `MTP` (`sdh=0`, `R<=2` bypass) | **160K** | **`94.59`** (`118.3`) | — | `1,298 / 1,441` | **`808 tok/s`** (`92.6K`) / `790` (`154K`) | `13.38 GiB` | **6/6 PASS** (`3/3`) |
+| **`llama-256k`** | Track B (`llama.cpp @ 7157581`) | `GSQ-RCO IQ2_S` non-spec (`q4_0` KV MMA, `-ub 256/128`) | **262,144** | **`63.32`** | — | **`1,742 / 1,618`** | **`612 tok/s`** (`215.8K`, `352.6s`) | `13.58 GiB` | **6/6 PASS** (`3/3`) |
+| **`256k`** | Track A (`ExLlamaV3 @ 13dad37`) | `EXL3 3.00 bpw` non-spec (`"3,2"` KV, `R<=2` bypass) | **262,144** | **`56.28`** | — | `1,070 / 995` | `579 tok/s` (`123K`) / `520` (`246.4K`) | `13.42 GiB` | **6/6 PASS** (`3/3`) |
+
+*\*`exl3-maxiq` long prefill measured at 24K (16,219 prompt tokens inside 32K window).*  
+*Note on Live Desktop VRAM:* Both tracks in `qwen-serve` automatically read live `nvidia-smi` free VRAM before launch and gracefully down-step context or micro-batch (`-ub` / `chunk_size`) if heavy desktop apps (Firefox + Discord + Quickshell) consume `2.5–3.5 GiB` of GPU memory, unless you explicitly pass `--ctx N`.
+
+### Which Mode Should I Use?
+- **Everyday coding, chat & reasoning (`<= 96K`):** **`qwen-serve --mode fast`** (`125.4 tok/s` OFF / `112.9` ON, `1,760` prefill, lowest VRAM `13.03 GiB`).
+- **Maximum precision for tough coding/reasoning (`<= 32K`):** **`qwen-serve --mode exl3-maxiq`** (`3.45 bpw` EXL3, `119.2 tok/s`, `195 tok/s` Python!).
+- **Maximum precision up to `64K`:** **`qwen-serve --mode max-iq`** (`IQ3_S`, `+0.95%` PPL vs F16, `96.3 tok/s`, `1,777 tok/s` prefill).
+- **Large repos / docs (`100K–160K`):** **`qwen-serve --mode llama-long`** (`99.0 tok/s`, `1,669` prefill) or **`--mode long`** (`EXL3 3.00 bpw` + MTP, `94.6 tok/s`).
+- **Entire codebases / books (`160K–262,144`):** **`qwen-serve --mode 256k`** (higher `3.00 bpw` EXL3 weight quality at `56.3 tok/s` = 99% of theoretical bandwidth ceiling!) or **`--mode llama-256k`** (fastest `256K` decode `63.3 tok/s` and prefill `1,742 tok/s`).
+
+---
+
+## 3. Hardware Baseline & Theoretical Ceilings
+
+Measured directly via [`scripts/gpu_microbench.py`](scripts/gpu_microbench.py) (see [`THEORY.md`](THEORY.md) for full derivations):
+
+- **GPU:** NVIDIA GeForce RTX 5070 Ti (`GB203`, Blackwell `sm_120`, 70 SMs, 16,303 MiB GDDR7, Driver `620.73.04`, CUDA UMD `13.5`)
+  - **GDDR7 Copy Bandwidth (512 MiB D2D):** **`754.7 GB/s`** median (`765.1 GB/s` peak, 84.2% of 896 GB/s spec)
+  - **BF16 / FP16 GEMM (`4096³`):** **`97.39 / 97.11 TFLOPS`** (`96.47 TFLOPS` sustained at `8192³`, <1% thermal throttle)
+  - **PCIe Gen 5 × 16 Pinned H2D / D2H:** **`52.06 / 58.10 GB/s`**
+- **CPU & RAM:** AMD Ryzen 7 9850X3D (8C/16T Zen 5, AVX-512 VNNI/BF16, 96 MiB L3), 30.89 GiB DDR5 + 30.9 GiB `zram0` (kept strictly at `0` swap spill)
+- **Storage:** Crucial T705 4 TB PCIe Gen 5 × 4 NVMe — `/home/para/llm-engine/models/` configured with Btrfs `chattr +C` (NOCOW): **`7.31 GB/s` cold read / `4.36 GB/s` write** (2–8s cold server startup).
+
+### Model Architecture (`0bserverx/Qwen3.8-27B` RVN, `qwen3_5_text`)
+- **64 layers hybrid:** **48 Gated DeltaNet (GDN)** linear-recurrent layers (constant ~74 MiB FP16 state regardless of context length!) + **16 Full-Attention GQA** layers (`24` Q heads, `4` KV heads, `head_dim = 256`, `hidden_size = 5120`, `intermediate_size = 17408`).
+- **Untied 248,320 vocabulary:** `lm_head` alone is `1.271B` parameters (~0.85–0.95 GB) — making `DFlash2` anchor-row pruning and pre-seeded `SparseHead` shortlist huge wins.
+- **Tiny KV footprint (only 16 attention layers!):** `Q4` KV is only **`16,384 B/tok`** (`2.15 GB` at 128K, `4.29 GB` at 256K), and `EXL3 "3,2"` KV is only **`~10.2 KB/tok`** (`~2.68 GB` at 262,144!), which is why a **27B model fits full native 262,144 context on a 16 GB GPU**!
+
+---
+
+## 4. `paru -Syu`-Immune Architecture & Model Pipeline
+
+### Frozen Container (`qwen38-engine`)
+- Built from [`container/Containerfile`](container/Containerfile) (`nvidia/cuda:13.0.2-cudnn-devel-ubuntu24.04`) as a rootless Podman Distrobox with isolated `$HOME` (`/home/para/llm-engine/box-home`) and isolated Python `3.12` `uv` venv (`/home/para/llm-engine/box-home/venv`).
+- **Zero host pollution:** Neither host Python `3.14` nor host CachyOS CUDA packages are touched. Running `paru -Syu` on the host cannot break PyTorch, `exllamav3_ext`, or `llama-server`.
+- **Critical Compiler Finding — Why CUDA `13.0` (Not `13.2.78`):** Our initial `test-backend-ops` check caught a confirmed **`nvcc 13.2.78` `sm_120a` miscompilation bug** on `IQ1_S`/`IQ2_S`/`IQ3_S` `MUL_MAT` (`ERR = 0.43–1.07`). Pinning CUDA **`13.0.2`** inside `qwen38-engine` passed **`2,791 / 2,791` `MUL_MAT` tests** cleanly.
+
+### Custom Model & Quantization Pipeline
+- **Track A (`ExLlamaV3` Custom Colab Quants):** Quantized `0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored` directly from BF16 on Google Colab (`A100`/`L4`) using [`colab/quantize_exl3.py`](colab/quantize_exl3.py), grafting the official 39 `mtp.*` native Multi-Token Prediction tensors from `Qwen/Qwen3.8-27B` shard 18:
+  - `0bserverx-Qwen3.8-27B-RVN-MTP-EXL3-3.00bpw` (`11 GB` on disk, `~9.8 GB` GPU weights)
+  - `0bserverx-Qwen3.8-27B-RVN-MTP-EXL3-3.45bpw` (`13 GB` on disk, `~11.1 GB` GPU weights)
+  - `Qwen3.8-27B-DFlash2-EXL3-4.0bpw` (`1.1 GB` local EXL3 conversion of `incoai/Qwen3.8-27B-DFlash2`, 5 layers, `sliding_window = 2048` → constant ~16 MiB draft KV even at 256K)
+- **Track B (`llama.cpp` `GSQ-RCO` GGUFs):**
+  - `RVN-GSQ-RCO-IQ3_XXS.gguf` (`9.5 GB`) + `Qwen3.8-27B-DFlash2-Q4_K_M.gguf` (`1.1 GB`)
+  - `RVN-GSQ-RCO-IQ3_S-mtp.gguf` (`12 GB`, `+0.95%` PPL vs F16)
+  - `RVN-Qwen3.8-27B-Heretic-GSQ-RCO-IQ3_XXS-mtp.gguf` (`9.9 GB`)
+  - `RVN-Qwen3.8-27B-Heretic-GSQ-RCO-IQ2_S-mtp.gguf` (`9.1 GB`)
+  - All Track B modes offload `token_embd.weight=CPU` (`~1.2 GB` saved on VRAM, negligible single-row gather over PCIe Gen 5 × 16).
+
+---
+
+## 5. Deep Dive: All 12 Custom Blackwell `sm_120` Patches
+
+### Track B — `llama.cpp` (`branch: custom-rtx5070ti @ 7157581`, 6 commits, `+527 / -55` lines across 6 files)
+
+1. **`ef7c1d4` — Blackwell `mmq-few.cu` INT8 Tensor-Core Decoders (`IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`) + RTX 5070 Ti `min_ncols`:**  
+   Profiling `RVN-GSQ-RCO-IQ3_XXS.gguf` showed **66.2% of model weights** lacked `mmq-few` INT8 MMA (`mma.sync.m16n8k32`) decoders and fell back to scalar `MMVQ` during `DFlash2` `ncols=8` verification! Adding native `mmq_few` decoders + retuning `min_ncols` from RTX 5090 (170 SMs) to RTX 5070 Ti (70 SMs) cut `N=8` kernel latency by **47–69%** (`568/568 test-backend-ops PASS`), lifting decode from `100.3 → 121.6 tok/s` (+21%).
+2. **`7c3f449` — Half-LUT `LDG.E.64` + Warp Shuffle (`mmq-few.cu`):**  
+   Optimized `IQ2`/`IQ3_XXS` grid lookups to 64-bit coalesced loads and warp-level exchanges, reducing register pressure and improving throughput further (`124.0 tok/s`).
+3. **`69b2660` — DFlash2 Unused Anchor-Row Elimination (`src/models/dflash2.cpp`):**  
+   `graph_dflash2` computed the giant `5120 × 248,320` `lm_head` and `top_k(248320, 16)` across all 8 rows, then immediately discarded row 0. Slicing rows `1..7` before `build_logits` & `build_dflash2_selector` is 100% bit-exact lossless (verified 256/256 greedy tokens) and cuts 12.5% of draft head work.
+4. **`e351b4f` — `GGML_CUDA_FA_VEC_QUANT_MAX_Q` Env Knob (`fattn.cu`):**  
+   Enabled direct routing of quantized-KV FlashAttention queries without forcing F16 KV scratchpad dequantization, initially unlocking `144K–256K` inside `14.0 GiB` VRAM.
+5. **`172def9` — `Q2_K` INT8 MMA Decoder + `L2::256B` Streaming `cp.async` Prefetch (`mmq-few.cu`):**  
+   Completed the final 7.1% of `GSQ-RCO` weights (`Q2_K`), folding `q * sc` (`0..45`, positive signed `int8`, zero carry) and `min * 0x01010101` directly into `mma.sync.m16n8k32` (`45.83 TFLOPS`, `20.50 us` at `N=8`, ~4× faster than `MMVQ`, `56/56 MUL_MAT` + `11/11 MUL_MAT_ID PASS`, **0 register spills** via `cuobjdump`). Upgraded `cp_async_cg_16<0>` → `cp_async_cg_16<256>` (inspired by `squid5090`), gaining `-1.5% to -1.85%` on `IQ3_XXS`.
+6. **`7157581` — Native In-Place `Q4_0` KV Tensor-Core `fattn-mma-f16` for `DKQ=256, DV=256` (`fattn-common.cuh`, `fattn-mma-f16.cuh`, `fattn.cu`, `fattn-mma-f16-instance-q4_0-q4_0-256.cu`):**  
+   Our biggest single engineering breakthrough! Implemented direct in-register `block_q4_0 → half2` dequantization inside `fattn-mma-f16` with `nstages = 0` and `need_f16_K/V = false`, verified **`4,532 / 4,532` `test-backend-ops -o FLASH_ATTN_EXT` PASS**. Completely eliminates the `400–1,024 MiB` F16 KV scratchpad allocation while running full Tensor-Core MMA on quantized `Q4_0` KV — lifting `pp512 @ 32K` by **`3.53×`**, `pp8 @ 32K` DFlash2 verify by **`+61.8%`**, 93K ingestion by **`4.08×`**, 154K ingestion by **`4.18×`**, and 216K ingestion by **`5.18×`**!
+
+### Track A — `ExLlamaV3` (`branch: custom-rtx5070ti @ 13dad37`, 6 commits, `+82 / -22` lines across 9 files)
+
+1. **`8e22a1a` & `7cc1d44` — Native Text-Only `Qwen3_5MTPModel` & `model.*` Auto-Prefix (`qwen3_5.py`):**  
+   Enabled native `MTP` loading on text-only `Qwen3_5ForCausalLM` checkpoints (`0bserverx` RVN) by auto-detecting `model.*` vs multimodal `model.language_model.*` weight prefixes.
+2. **`c08d7a6` — GDN `float32 → bfloat16` Weight Normalization (`gated_delta_net.py`):**  
+   Normalized FP32 `dt_bias` and `conv1d.weight` tensors to BF16 during load so Colab-quantized RVN checkpoints execute the fast fused GDN CUDA path.
+3. **`1620876` — Fix Genuine Upstream `384 MiB` GDN `qkvz_carrier` Leak + Per-`R<=2` INT8 GEMV Bypass (`gated_delta_net.cpp`, `attention.cpp`, `mlp.cpp`, `exl3_gemv_int8.cu/.cuh`):**  
+   - Found and fixed a real upstream bug in `gated_delta_net.cpp:209`: `qkvz_carrier` allocated `8.00 MiB × 48 GDN layers = 384.0 MiB` of unread dead VRAM (`at::empty({slices, MAX_BSZ*MAX_QLEN, width})`). Replacing it with a zero-stride `at::empty({1, 1, 1}).expand(...)` (matching `attention.cpp`) immediately reclaimed **`384.0 MiB` VRAM** across every Qwen3.5/3.8 EXL3 mode!
+   - Added `exl3_mgemm_int8_bypass(R, K, mul1, device)` (`EXL3_MGEMM_INT8_BYPASS`, default ON): routes `R <= 2` projections (`N=1` decode & MTP drafting) to the faster `exl3_gemv_int8_sq` kernel while keeping fused `exl3_mgemm` for `R >= 3` (`DFlash2` `R=8` verify), lifting **`256k` decode `+19.5%`** (`47.1 → 56.3 tok/s`, 99% of bandwidth ceiling!) and **`long` MTP `+13.8%`** (`83.1 → 94.6 tok/s`)!
+4. **`a1b04b6` & `13dad37` — Eliminate `320 + 150 MiB` `SparseHead` Startup OOM Spikes (`exl3.py`, `sparse_head.py`):**  
+   Reduced `reconstruct_columns` `max_blocks` from `64 → 8` (`320 → 40 MiB` peak) and chunked `SparseHead._install` staging buffers to `1,024` columns (`160 → 10 MiB` peak), letting pre-seeded `sdh=16384` load cleanly in `4.1s` even on a busy 16 GB desktop GPU.
+5. **Corpus-Frequency-Seeded `SparseHead` Shortlist ([`scripts/seed_sparse_head.py`](scripts/seed_sparse_head.py), inspired by `squid5090` Lever 19):**  
+   Pre-populates `~/.cache/exllamav3/token_stats/e431518ee9ad94cd.pt` (`971 KiB`) using multi-domain calibration corpora (1.38M tokens: code, technical, wiki, C4, multilingual) + Qwen3.8 BPE merge-rank Zipf prior + 33 pinned control/reasoning/tool tokens (`evidence=32768.0`, `91.88%` held-out hit rate at 24K, `0.0%` live miss rate). Flipped `sparse_draft_head: 16384` from a `-39.5%` cold-start regression into **`+6.7%` (`exl3-fast`: `108.2 → 115.5 tok/s`)** and **`+21.6%` (`exl3-maxiq`: `98.1 → 119.2 tok/s`)** — 100% lossless because verification always scores the full 248,320 `lm_head`.
+
+---
+
+## 6. Key Lessons & Rejected Levers
+
+Every rejected experiment is logged in [`PLAN.md`](PLAN.md) and [`ledger.jsonl`](ledger.jsonl):
+
+- **`nvcc 13.2.78` on `sm_120a`:** Miscompiles `IQ1_S`/`IQ2_S`/`IQ3_S` `MUL_MAT` (`ERR > 0.43`). Always compile `llama.cpp` with CUDA `13.0` inside `qwen38-engine`.
+- **Cold (unseeded) `SparseHead` (`022/022c/022d`):** Starting at `evidence=0` caused `-39.5%` decode loss on diverse prompts. Pre-seeding with `seed_sparse_head.py` completely solved it.
+- **`hybrid_draft_tokens: 16` (`squid5090` Lever 13, `037d`):** Slightly regressed decode (`107.67 → 107.28 tok/s`) and dropped 4K prefill `-12.3%` at `temp=0.6`, confirming prompt-lookup drafting hurts stochastic `T > 0` generation.
+- **`-ub 512` at 262,144 context (`035`):** Allocates a `256 MiB` attention mask buffer at 256K; `-ub 256` / `-ub 128` (`035b`) keeps 100% Tensor-Core `Q4_0` MMA while staying comfortably inside 16 GB VRAM.
+- **`EXL3_INT8_GEMV=0`:** Regressed RTX 5070 Ti `3.00 bpw` decode by `-18%`. Keep `EXL3_INT8_GEMV=2` + our `EXL3_MGEMM_INT8_BYPASS=1`.
+- **Stretch Contexts (`029d` 128K `3.00+DFlash2`, `038b` 48K `3.45+DFlash2`, `039d` 160K `MTP+sdh=16k`, `032b` 256K `MTP`):** Exceed 16 GB desktop VRAM (on MTP, `SparseHead` mirrors both `lm_head` and `embed_tokens` = `+320 MiB`).
+- **Why Custom CUDA Kernels > Rewriting Python in Rust/C++:** On `ExLlamaV3 + TabbyAPI`, ~95%+ of wall time is already inside C++/CUDA (`exllamav3_ext` + PyTorch). Writing new Blackwell `sm_120` CUDA kernels (`fattn-mma-f16` `Q4_0`, `mmq-few` INT8 MMA, `exl3_gemv_int8_sq` bypass) yielded `+14% to +518%` gains, whereas porting TabbyAPI's HTTP/Python wrapper to Rust would gain <2%.
+
+---
+
+## 7. Directory Layout & Maintenance
+
+```text
+/home/para/llm-engine/
+├── README.md                # This project guide
+├── PLAN.md                  # Full experiment log (runs 000–040) & rejected levers
+├── THEORY.md                # Measured RTX 5070 Ti microbenchmarks & theoretical ceilings
+├── best-config.json         # Machine-readable Phase 5 champion metrics across all 8 modes
+├── ledger.jsonl             # Raw 6-rep benchmark telemetry for every run
+├── bin/
+│   ├── qwen-serve           # Unified 8-mode launcher (symlinked to ~/.local/bin/qwen-serve)
+│   └── qwen-stop            # Graceful server shutdown + balanced power restore
+├── container/
+│   ├── Containerfile        # Frozen Ubuntu 24.04 + CUDA 13.0.2 definition
+│   └── setup_box.sh         # Distrobox bootstrap script
+├── colab/
+│   └── quantize_exl3.py     # Resumable Colab EXL3 3.00/3.45 bpw quantizer + MTP grafter
+├── configs/tabby/           # Reproducible TabbyAPI YAML configs (021–040)
+├── patches/                 # Exported git format-patch series for all 13 custom commits:
+│   ├── llama.cpp/           #   0001–0006 on ggml-org/llama.cpp @ a07831a (`git am`)
+│   ├── exllamav3/           #   0001–0006 on turboderp-org/exllamav3 @ 8c593e4 (`git am`)
+│   └── tabbyAPI/            #   0001 root `/` -> `/ui/` redirect on d5ed1fe (`git am`)
+├── engines/                 # Local clones & builds (gitignored; reproduced via patches/)
+├── models/                  # Btrfs NOCOW (`chattr +C`) — GGUFs (41 GB) + EXL3 (25 GB)
+├── box-home/                # Isolated Distrobox home, uv Python 3.12 venv & SparseHead cache
+├── logs/                    # Server logs & all 6/6 quality/needle gate JSON records (`gate_*.json`)
+└── scripts/
+    ├── quality_gate.py      # 6-gate harness (chat, thinking, tools, abliteration, 50%/100% needles)
+    ├── seed_sparse_head.py  # Regenerates multi-domain SparseHead token frequency profile
+    ├── gpu_microbench.py    # Bandwidth / GEMM / PCIe Gen5 / NVMe roof-line bench
+    ├── launch_llama.sh      # Low-level Track B container launcher
+    ├── launch_tabby.sh      # Low-level Track A container launcher (`EXL3_AUTOSPLIT_MARGIN_MB=96`)
+    ├── stop_server.sh       # PID-file graceful drain (never uses `pkill -f`)
+    ├── mem_probe.sh         # LLM-isolated VRAM + host RSS + swap monitor
+    └── power_guard.sh       # Safe performance/balanced power-profile guard
+```
+
+### Common Maintenance Commands
+
+```bash
+# Re-seed ExLlamaV3 SparseHead token frequency cache
+distrobox enter qwen38-engine -- /home/para/llm-engine/box-home/venv/bin/python /home/para/llm-engine/scripts/seed_sparse_head.py
+
+# Rebuild llama.cpp after editing kernels (inside frozen CUDA 13.0 container)
+distrobox enter qwen38-engine -- cmake --build /home/para/llm-engine/engines/llama.cpp/build -j16
+
+# Rebuild ExLlamaV3 C++/CUDA extension after editing kernels
+distrobox enter qwen38-engine -- bash -c 'cd /home/para/llm-engine/engines/exllamav3 && CUDA_HOME=/usr/local/cuda-13.0 TORCH_CUDA_ARCH_LIST=12.0 /home/para/llm-engine/box-home/venv/bin/pip install --no-build-isolation --no-deps -e .'
+
+# Run full 6/6 quality + needle recall gate against live server on port 8000
+python3 /home/para/llm-engine/scripts/quality_gate.py --base-url http://127.0.0.1:8000 --model Qwen3.8-27B-RVN-fast --needle-tokens 98304
+```
+
+---
+
+## Credits & References
+- **Methodology:** [`sybil-solutions/inference-optimisation-skill`](https://github.com/sybil-solutions/inference-optimisation-skill)
+- **Blackwell Inspiration:** [`tensorfish/squid5090`](https://github.com/tensorfish/squid5090) (corpus-frequency draft shortlist Lever 19, `L2::256B` streaming prefetch, stochastic prompt-lookup analysis)
+- **Upstream Engines:** [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp), [`turboderp-org/exllamav3`](https://github.com/turboderp-org/exllamav3), [`theroyallab/tabbyAPI`](https://github.com/theroyallab/tabbyAPI)
+- **Models:** [`0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored`](https://huggingface.co/0bserverx), [`Qwen/Qwen3.8-27B`](https://huggingface.co/Qwen) (native MTP head), [`incoai/Qwen3.8-27B-DFlash2`](https://huggingface.co/incoai)

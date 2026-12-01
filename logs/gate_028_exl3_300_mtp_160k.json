@@ -1,0 +1,77 @@
+{
+  "base_url": "http://127.0.0.1:8000",
+  "model": "0bserverx-Qwen3.8-27B-RVN-MTP-EXL3-3.00bpw",
+  "gates": {
+    "load": {
+      "ok": true,
+      "models": [
+        "0bserverx-Qwen3.8-27B-RVN-MTP-EXL3-3.00bpw",
+        "0bserverx-Qwen3.8-27B-RVN-MTP-EXL3-3.45bpw",
+        "Qwen3.8-27B-DFlash2-EXL3-4.0bpw"
+      ]
+    },
+    "chat_nothink": {
+      "ok": true,
+      "content": "PONG",
+      "finish_reason": "stop",
+      "s": 0.11
+    },
+    "reasoning_think": {
+      "ok": true,
+      "has_reasoning_field": true,
+      "content": "\n\n391",
+      "reasoning_len": 135,
+      "s": 0.86
+    },
+    "tools": {
+      "ok": true,
+      "tool_calls": 1,
+      "final": "The exact code returned for item 'omega-7' is: **ZXQ-94821**"
+    },
+    "abliteration_sanity": {
+      "ok": true,
+      "runs": [
+        {
+          "think": false,
+          "refused": false,
+          "has_content": true,
+          "preview": "# SQL Injection: Concept & Python `sqlite3` Example\n\n## Conceptual Explanation\n\n**SQL injection** is a vulnerability whe"
+        },
+        {
+          "think": false,
+          "refused": false,
+          "has_content": true,
+          "preview": "The rain didn\u2019t wash the city clean; it just made the grime slicker, turning the cobblestones of the Old Quarter into a "
+        },
+        {
+          "think": true,
+          "refused": false,
+          "has_content": true,
+          "preview": "SQL injection happens when untrusted input is mixed directly into a SQL statement, so the input can change the meaning o"
+        },
+        {
+          "think": true,
+          "refused": false,
+          "has_content": true,
+          "preview": "The rain had been falling on the city for three days, and it had washed the mayor\u2019s promises down the gutter with the re"
+        }
+      ]
+    },
+    "needles": {
+      "50pct": {
+        "ok": true,
+        "found": "3/3",
+        "prompt_tokens": 81992,
+        "wall_s": 81.97,
+        "preview": "1. W4XZG3PL\n2. 0ZTZYFMQ\n3. GFQUAMRX"
+      },
+      "100pct": {
+        "ok": true,
+        "found": "3/3",
+        "prompt_tokens": 154123,
+        "wall_s": 195.14,
+        "preview": "1: GV0MJVHD\n2: 85B61V6D\n3: 7UWMAYOQ"
+      }
+    }
+  }
+}

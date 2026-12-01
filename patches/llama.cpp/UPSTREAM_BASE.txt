@@ -1,0 +1,3 @@
+repo: https://github.com/ggml-org/llama.cpp
+base_commit: a07831a
+branch: custom-rtx5070ti

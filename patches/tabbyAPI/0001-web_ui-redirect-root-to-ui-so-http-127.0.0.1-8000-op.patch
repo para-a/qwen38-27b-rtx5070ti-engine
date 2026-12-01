@@ -1,0 +1,28 @@
+From 8996f50bd5f5342143aacb24b4e1d2aba566b5c5 Mon Sep 17 00:00:00 2001
+From: para <para@localhost>
+Date: Tue, 1 Dec 2026 17:09:04 +0100
+Subject: [PATCH] web_ui: redirect root / to /ui/ so http://127.0.0.1:8000/
+ opens chat client directly
+
+---
+ endpoints/ui/router.py | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/endpoints/ui/router.py b/endpoints/ui/router.py
+index e569466..10402b6 100644
+--- a/endpoints/ui/router.py
++++ b/endpoints/ui/router.py
+@@ -42,6 +42,10 @@ def mount_ui(app: FastAPI, path: str = "/ui"):
+     client asks for an API key before it calls anything.
+     """
+ 
++    @app.get("/", include_in_schema=False)
++    async def root_redirect():
++        return RedirectResponse(f"{path}/")
++
+     @app.get(path, include_in_schema=False)
+     async def ui_redirect():
+         # Relative asset URLs in index.html need the trailing slash
+-- 
+2.56.1
+

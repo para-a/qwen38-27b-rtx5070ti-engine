@@ -1,0 +1,32 @@
+From e351b4f0cbda8821a8a67c3c628862d298a21e5e Mon Sep 17 00:00:00 2001
+From: para <para@localhost>
+Date: Fri, 27 Nov 2026 16:57:54 +0100
+Subject: [PATCH 4/6] ggml-cuda: add GGML_CUDA_FA_VEC_QUANT_MAX_Q to avoid F16
+ KV scratchpad on quantized KV
+
+---
+ ggml/src/ggml-cuda/fattn.cu | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index 6e83727..4149676 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -741,7 +741,13 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+                 }
+             } else {
+                 if (cc >= GGML_CUDA_CC_ADA_LOVELACE) {
+-                    if (Q->ne[1] <= 2) {
++                    static const int fa_vec_quant_max_q = []() {
++                        const char * env = getenv("GGML_CUDA_FA_VEC_QUANT_MAX_Q");
++                        return env ? std::max(2, atoi(env)) : 2;
++                    }();
++                    if (Q->ne[1] <= 2 ||
++                            (Q->ne[1] <= fa_vec_quant_max_q &&
++                             ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type) != nullptr)) {
+                         return BEST_FATTN_KERNEL_VEC;
+                     }
+                 } else {
+-- 
+2.56.1
+

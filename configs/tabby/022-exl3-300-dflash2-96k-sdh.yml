@@ -1,0 +1,40 @@
+network:
+  host: 127.0.0.1
+  port: 8000
+  disable_auth: true
+  allowed_origins: ["http://127.0.0.1:8000", "http://localhost:8000"]
+  api_servers: ["OAI"]
+  web_ui: false
+  access_log: false
+
+logging:
+  log_prompt: false
+  log_generation_params: false
+  log_requests: false
+  log_live_status: false
+  log_auth_keys: false
+
+model:
+  model_dir: /home/para/llm-engine/models/exl3
+  model_name: 0bserverx-Qwen3.8-27B-RVN-MTP-EXL3-3.00bpw
+  backend: exllamav3
+  max_seq_len: 98304
+  cache_size: 98304
+  cache_mode: Q4
+  max_batch_size: 1
+  chunk_size: 512
+  output_chunking: true
+  warmup: true
+  reasoning: true
+  tool_format: auto
+
+draft_model:
+  draft_mode: model
+  draft_model_dir: /home/para/llm-engine/models/exl3
+  draft_model_name: Qwen3.8-27B-DFlash2-EXL3-4.0bpw
+  draft_cache_mode: FP16
+  sparse_draft_head: 16384
+
+memory:
+  sysmem_recurrent_cache: 2048
+  sysmem_kv_cache: 0

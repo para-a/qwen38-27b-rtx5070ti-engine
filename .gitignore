@@ -1,0 +1,33 @@
+# Large model weights & quantized artifacts (65+ GB)
+models/
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+
+# Isolated Distrobox home (contains venv, HF tokens/caches, shell history — NEVER commit)
+box-home/
+
+# Upstream engine clones & compiled binaries (custom diffs exported under patches/)
+engines/
+skill/
+
+# Runtime logs, PID files, active/temporary configs & raw terminal scratch logs
+logs/*
+!logs/gate_*.json
+runs-*.log
+
+# Python & OS scratch
+**/__pycache__/
+*.py[cod]
+.DS_Store
+
+# Secrets & credentials guardrails
+.env
+.env.*
+*api_tokens*
+*auth_keys*
+*secret*
+*.pem
+*.key

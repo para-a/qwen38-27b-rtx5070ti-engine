@@ -1,0 +1,25 @@
+{
+  "name": "001-llama-iq3s-mtp2",
+  "base_url": "http://127.0.0.1:8000",
+  "model": "RVN-GSQ-RCO-IQ3_S-mtp",
+  "launch": [
+    "bash", "/home/para/llm-engine/scripts/launch_llama.sh",
+    "-m", "/home/para/llm-engine/models/gguf/RVN-GSQ-RCO-IQ3_S-mtp.gguf",
+    "-a", "RVN-GSQ-RCO-IQ3_S-mtp",
+    "-ngl", "99",
+    "-c", "16384",
+    "-np", "1",
+    "-fa", "on",
+    "--spec-type", "draft-mtp",
+    "--spec-draft-n-max", "2",
+    "--reasoning-format", "deepseek"
+  ],
+  "stop": ["bash", "/home/para/llm-engine/scripts/stop_server.sh"],
+  "health_timeout_s": 180,
+  "concurrency": 1,
+  "prefill_lengths": [4096, 12288],
+  "extra_body": {"chat_template_kwargs": {"enable_thinking": false}},
+  "temperature": 0.6,
+  "memory": {"cap_gib": 14.0, "probe": ["bash", "/home/para/llm-engine/scripts/mem_probe.sh", "qwen38-engine"], "interval_s": 2},
+  "require_ac": true
+}

@@ -1,0 +1,33 @@
+From a1b04b65f2f81a1481246e7637d575210f40e107 Mon Sep 17 00:00:00 2001
+From: para <para@localhost>
+Date: Mon, 30 Nov 2026 16:49:41 +0100
+Subject: [PATCH 5/6] SparseHead: reduce reconstruct_columns max_blocks 64->8
+ to avoid 320 MiB OOM spike on 16 GB GPUs
+
+---
+ exllamav3/modules/quant/exl3.py | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/exllamav3/modules/quant/exl3.py b/exllamav3/modules/quant/exl3.py
+index 442d53a..308a750 100644
+--- a/exllamav3/modules/quant/exl3.py
++++ b/exllamav3/modules/quant/exl3.py
+@@ -230,13 +230,13 @@ class LinearEXL3:
+         else:
+             ext.reconstruct_slice(w, self.trellis, self.K, self.mcg, self.mul1, n_start)
+ 
+-    def reconstruct_columns(self, cols: torch.Tensor, out: torch.Tensor, max_blocks: int = 64):
++    def reconstruct_columns(self, cols: torch.Tensor, out: torch.Tensor, max_blocks: int = 8):
+         """
+         Original-basis weight columns (in_features, len(cols)) for the given column indices, written into out.
+         A column leaves the trellis only together with its 128-wide output Hadamard block, so the blocks holding
+         at least one requested column are reconstructed (rotated basis) into a stacked buffer, the Hadamards and
+         sign/scale vectors are applied to the stack as in get_weight_tensor, and the columns are gathered. Blocks
+-        are processed in groups to bound the fp32 transient
++        are processed in small groups (default 8 = 10 MiB stack / ~40 MiB peak) to avoid OOM spikes on 16 GB GPUs
+         """
+         k = self.in_features
+         order = torch.argsort(cols)
+-- 
+2.56.1
+

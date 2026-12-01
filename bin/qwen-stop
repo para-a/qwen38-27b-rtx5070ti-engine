@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# qwen-stop — Gracefully drains and stops the local Qwen3.8-27B server and restores balanced power profile.
+set -euo pipefail
+
+ROOT="/home/para/llm-engine"
+"$ROOT/scripts/stop_server.sh"
+powerprofilesctl set balanced 2>/dev/null || true
+rm -f "$ROOT/logs/.saved_power_profile"
+echo "Host power profile: $(powerprofilesctl get 2>/dev/null || echo unknown)"

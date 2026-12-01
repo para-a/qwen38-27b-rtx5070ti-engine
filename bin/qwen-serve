@@ -1,0 +1,305 @@
+#!/usr/bin/env bash
+# qwen-serve — Self-contained, paru-Syu-immune local inference launcher for
+# 0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored on RTX 5070 Ti (16 GB).
+# Runs entirely inside frozen `qwen38-engine` Distrobox (Ubuntu 24.04 + CUDA 13.0)
+# combining BOTH:
+#   - Track B: Custom Blackwell sm_120 llama.cpp (branch: custom-rtx5070ti @ 7157581)
+#              6 custom kernels: IQ2/IQ3_XXS/Q2_K mmq-few INT8 MMA, L2::256B prefetch,
+#              DFlash2 anchor-row skip, native in-place Q4_0 KV Tensor-Core FA (DKQ=256)
+#   - Track A: Custom Colab-quantized ExLlamaV3 (3.00 & 3.45 bpw + MTP + DFlash2-EXL3)
+#              (branch: custom-rtx5070ti @ 13dad37) + pre-seeded SparseHead + TabbyAPI
+#              6 custom patches: -384 MiB qkvz_carrier fix, per-R<=2 INT8 GEMV bypass,
+#              chunked SparseHead rebuild, text-only Qwen3_5MTP + BF16 GDN normalization
+#
+# Usage:
+#   qwen-serve [--mode fast|max-iq|exl3-maxiq|exl3-fast|long|llama-long|256k|llama-256k]
+#              [--port 8000] [--host 127.0.0.1] [--ctx N] [--status]
+set -euo pipefail
+
+ROOT="/home/para/llm-engine"
+MODE="fast"
+HOST="127.0.0.1"
+PORT="8000"
+CTX_OVERRIDE=""
+CACHE_RAM="12288"
+
+usage() {
+  cat <<'EOF'
+Usage: qwen-serve [OPTIONS]
+
+Modes (Phase 5 champions — all verified <= 14.0 GiB model VRAM, 0 swap, 6/6 quality+needle gates PASS):
+  --mode fast        (default, Track B)  96K ctx  | IQ3_XXS + DFlash2      | 125.4 tok/s OFF / 112.9 ON | 1760/1658 prefill (1085 @ 93K), 13.03 GiB
+  --mode max-iq      (Track B)           64K ctx  | IQ3_S-mtp4 (+0.95% PPL)|  96.3 tok/s (137 Py)       | 1777/1659 prefill (1138 @ 62K), 13.12 GiB
+  --mode exl3-maxiq  (Track A)           32K ctx  | EXL3 3.45bpw + DFlash2 | 119.2 tok/s (195 Py!)      | 1043/1030 prefill, seeded sdh=16k, 13.73 GiB
+  --mode exl3-fast   (Track A)           96K ctx  | EXL3 3.00bpw + DFlash2 | 115.5 tok/s OFF / 96.4 ON  | 1668/1759 prefill, seeded sdh=16k, 13.52 GiB
+  --mode long        (Track A)          160K ctx  | EXL3 3.00bpw + MTP     |  94.6 tok/s (118 Py)       | 1298/1441 prefill (808 @ 93K), 13.38 GiB
+  --mode llama-long  (Track B)      144-160K ctx  | IQ3_XXS-mtp4           |  99.0 tok/s (121 Py)       | 1669/1549 prefill (719 @ 154K!), 13.45 GiB
+  --mode 256k        (Track A)    262,144 native  | EXL3 3.00bpw (3,2 KV)  |  56.3 tok/s (+19.5%!)      | 1070/995  prefill (520+ @ 246K), 13.42 GiB
+  --mode llama-256k  (Track B) 224K-262K native   | IQ2_S (q4_0 KV MMA)    |  63.3 tok/s                | 1742/1618 prefill (612 @ 216K!), 13.58 GiB
+
+Options:
+  --ctx N         Override context window size (must be multiple of 256 for Track A)
+  --cache-ram N   DDR5 host-RAM prompt/KV cache budget in MiB (default: 12288 = 12 GiB, 0 to disable)
+  --host ADDR     Bind address (default: 127.0.0.1)
+  --port PORT     Listen port (default: 8000)
+  --status        Show running server health, loaded model & GPU VRAM
+  -h, --help      Show this help
+
+Notes:
+  - Both Track A and Track B auto-fit context/micro-batch to live free desktop VRAM unless --ctx is passed.
+  - Use `qwen-stop` to stop the server and restore balanced host power mode.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --mode)      MODE="${2:?}"; shift 2 ;;
+    --ctx)       CTX_OVERRIDE="${2:?}"; shift 2 ;;
+    --cache-ram) CACHE_RAM="${2:?}"; shift 2 ;;
+    --host)      HOST="${2:?}"; shift 2 ;;
+    --port)      PORT="${2:?}"; shift 2 ;;
+    --status)
+      if curl -fsS "http://${HOST}:${PORT}/v1/models" >/dev/null 2>&1; then
+        echo "Server READY -> Web UI: http://${HOST}:${PORT}/ | OpenAI API: http://${HOST}:${PORT}/v1"
+        curl -fsS "http://${HOST}:${PORT}/v1/models" | head -c 500 && echo ""
+      else
+        echo "Server not responding on http://${HOST}:${PORT}"
+      fi
+      nvidia-smi --query-gpu=name,temperature.gpu,power.draw,memory.used,memory.free --format=csv
+      nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv
+      exit 0
+      ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
+  esac
+done
+
+# Stop any currently running server BEFORE measuring free VRAM so mode-to-mode switching detects true desktop headroom
+"$ROOT/scripts/stop_server.sh" >/dev/null 2>&1 || true
+free_mib=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -n1 | tr -d ' ' || echo 13500)
+ENGINE="llama"
+TABBY_YML=""
+TABBY_SDH_OVERRIDE=""
+TABBY_CS_OVERRIDE=""
+FA_VEC_MAX_Q="2"
+ARGS=()
+
+case "$MODE" in
+  fast)
+    FA_VEC_MAX_Q="2"
+    if [ -n "$CTX_OVERRIDE" ]; then
+      CTX="$CTX_OVERRIDE"
+      UB="256"
+    elif [ "$free_mib" -ge 13500 ]; then
+      CTX="98304"
+      UB="512"
+    elif [ "$free_mib" -ge 13300 ]; then
+      CTX="98304"
+      UB="256"
+    else
+      CTX="65536"
+      UB="256"
+    fi
+    ARGS=(
+      -m "$ROOT/models/gguf/RVN-GSQ-RCO-IQ3_XXS.gguf"
+      -a "Qwen3.8-27B-RVN-fast"
+      -ngl 99 -fit off -ot 'token_embd\.weight=CPU'
+      -c "$CTX" -ub "$UB" -np 1 -fa on -ctk q4_0 -ctv q4_0
+      -md "$ROOT/models/gguf/Qwen3.8-27B-DFlash2-Q4_K_M.gguf" -ngld 99
+      --spec-type draft-dflash2 --spec-draft-n-max 7 --spec-draft-n-ubatch 32
+      --reasoning-format deepseek
+    )
+    ;;
+  max-iq)
+    FA_VEC_MAX_Q="2"
+    if [ -n "$CTX_OVERRIDE" ]; then
+      CTX="$CTX_OVERRIDE"
+      UB="256"
+    elif [ "$free_mib" -ge 13500 ]; then
+      CTX="65536"
+      UB="512"
+    elif [ "$free_mib" -ge 13100 ]; then
+      CTX="65536"
+      UB="256"
+    else
+      CTX="49152"
+      UB="256"
+    fi
+    ARGS=(
+      -m "$ROOT/models/gguf/RVN-GSQ-RCO-IQ3_S-mtp.gguf"
+      -a "Qwen3.8-27B-RVN-max-iq"
+      -ngl 99 -fit off -ot 'token_embd\.weight=CPU'
+      -c "$CTX" -ub "$UB" -np 1 -fa on -ctk q4_0 -ctv q4_0
+      --spec-type draft-mtp --spec-draft-n-max 4 --spec-draft-n-ubatch 16
+      --spec-draft-type-k q4_0 --spec-draft-type-v q4_0 --spec-draft-backend-sampling
+      --reasoning-format deepseek
+    )
+    ;;
+  llama-long)
+    FA_VEC_MAX_Q="2"
+    UB="256"
+    if [ -n "$CTX_OVERRIDE" ]; then
+      CTX="$CTX_OVERRIDE"
+    elif [ "$free_mib" -ge 13750 ]; then
+      CTX="163840"
+    elif [ "$free_mib" -ge 13300 ]; then
+      CTX="147456"
+    else
+      CTX="114688"
+    fi
+    ARGS=(
+      -m "$ROOT/models/gguf/RVN-Qwen3.8-27B-Heretic-GSQ-RCO-IQ3_XXS-mtp.gguf"
+      -a "Qwen3.8-27B-RVN-llama-long"
+      -ngl 99 -fit off -ot 'token_embd\.weight=CPU'
+      -c "$CTX" -ub "$UB" -np 1 -fa on -ctk q4_0 -ctv q4_0
+      --spec-type draft-mtp --spec-draft-n-max 4 --spec-draft-n-ubatch 16
+      --spec-draft-type-k q4_0 --spec-draft-type-v q4_0 --spec-draft-backend-sampling
+      --reasoning-format deepseek
+    )
+    ;;
+  llama-256k)
+    FA_VEC_MAX_Q="2"
+    if [ -n "$CTX_OVERRIDE" ]; then
+      CTX="$CTX_OVERRIDE"
+      UB="128"
+    elif [ "$free_mib" -ge 14050 ]; then
+      CTX="262144"
+      UB="256"
+    elif [ "$free_mib" -ge 13850 ]; then
+      CTX="262144"
+      UB="128"
+    elif [ "$free_mib" -ge 13350 ]; then
+      CTX="229376"
+      UB="256"
+    else
+      CTX="163840"
+      UB="256"
+    fi
+    ARGS=(
+      -m "$ROOT/models/gguf/RVN-Qwen3.8-27B-Heretic-GSQ-RCO-IQ2_S-mtp.gguf"
+      -a "Qwen3.8-27B-RVN-llama-256k"
+      -ngl 99 -fit off -ot 'token_embd\.weight=CPU'
+      -c "$CTX" -ub "$UB" -np 1 -fa on -ctk q4_0 -ctv q4_0
+      --spec-type none
+      --reasoning-format deepseek
+    )
+    ;;
+  exl3-fast)
+    ENGINE="tabby"
+    if [ -n "$CTX_OVERRIDE" ]; then
+      CTX="$CTX_OVERRIDE"
+      TABBY_YML="$ROOT/configs/tabby/037b-exl3-300-dflash2-96k-p5-sdh16k.yml"
+    elif [ "$free_mib" -ge 13850 ]; then
+      CTX="98304"
+      TABBY_YML="$ROOT/configs/tabby/037e-exl3-300-dflash2-96k-p5-cs1024-sdh16k.yml"
+    elif [ "$free_mib" -ge 13550 ]; then
+      CTX="98304"
+      TABBY_YML="$ROOT/configs/tabby/037b-exl3-300-dflash2-96k-p5-sdh16k.yml"
+    elif [ "$free_mib" -ge 13100 ]; then
+      CTX="65536"
+      TABBY_YML="$ROOT/configs/tabby/037b-exl3-300-dflash2-96k-p5-sdh16k.yml"
+    else
+      CTX="32768"
+      TABBY_YML="$ROOT/configs/tabby/037b-exl3-300-dflash2-96k-p5-sdh16k.yml"
+      TABBY_CS_OVERRIDE="256"
+    fi
+    ;;
+  exl3-maxiq)
+    ENGINE="tabby"
+    TABBY_YML="$ROOT/configs/tabby/038a-exl3-345-dflash2-32k-p5-sdh16k.yml"
+    if [ -n "$CTX_OVERRIDE" ]; then
+      CTX="$CTX_OVERRIDE"
+    elif [ "$free_mib" -ge 13900 ]; then
+      CTX="32768"
+    else
+      CTX="24576"
+      TABBY_SDH_OVERRIDE="0"
+    fi
+    ;;
+  long)
+    ENGINE="tabby"
+    TABBY_YML="$ROOT/configs/tabby/039a-exl3-300-mtp-160k-p5-nosdh.yml"
+    if [ -n "$CTX_OVERRIDE" ]; then
+      CTX="$CTX_OVERRIDE"
+    elif [ "$free_mib" -ge 13700 ]; then
+      CTX="163840"
+    elif [ "$free_mib" -ge 13100 ]; then
+      CTX="131072"
+    else
+      CTX="98304"
+    fi
+    ;;
+  256k)
+    ENGINE="tabby"
+    TABBY_YML="$ROOT/configs/tabby/040-exl3-300-nonspec-256k-p5.yml"
+    if [ -n "$CTX_OVERRIDE" ]; then
+      CTX="$CTX_OVERRIDE"
+    elif [ "$free_mib" -ge 13750 ]; then
+      CTX="262144"
+    elif [ "$free_mib" -ge 13200 ]; then
+      CTX="196608"
+    else
+      CTX="131072"
+    fi
+    ;;
+  *)
+    echo "Unknown mode: $MODE (expected: fast, max-iq, exl3-maxiq, exl3-fast, long, llama-long, 256k, llama-256k)" >&2
+    exit 1
+    ;;
+esac
+
+echo ">>> Starting Qwen3.8-27B-RVN [engine=$ENGINE, mode=$MODE, ctx=$CTX, cache_ram=${CACHE_RAM} MiB, free_vram=${free_mib} MiB] on http://${HOST}:${PORT}"
+
+if [ "$ENGINE" = "tabby" ]; then
+  RUN_YML="$ROOT/logs/active-tabby.yml"
+  cp "$TABBY_YML" "$RUN_YML"
+  sed -i -E "s/^  host:.*/  host: ${HOST}/" "$RUN_YML"
+  sed -i -E "s/^  port:.*/  port: ${PORT}/" "$RUN_YML"
+  sed -i -E "s/^  web_ui:.*/  web_ui: true/" "$RUN_YML"
+  sed -i -E "s/^  max_seq_len:.*/  max_seq_len: ${CTX}/" "$RUN_YML"
+  sed -i -E "s/^  cache_size:.*/  cache_size: ${CTX}/" "$RUN_YML"
+  if [ "$CACHE_RAM" -le 0 ] 2>/dev/null; then
+    SYSMEM_REC=0
+    SYSMEM_KV=0
+  else
+    SYSMEM_REC=$(( CACHE_RAM / 3 ))
+    SYSMEM_KV=$(( CACHE_RAM - SYSMEM_REC ))
+  fi
+  sed -i -E "s/^  sysmem_recurrent_cache:.*/  sysmem_recurrent_cache: ${SYSMEM_REC}/" "$RUN_YML"
+  sed -i -E "s/^  sysmem_kv_cache:.*/  sysmem_kv_cache: ${SYSMEM_KV}/" "$RUN_YML"
+  if [ -n "$TABBY_CS_OVERRIDE" ]; then
+    sed -i -E "s/^  chunk_size:.*/  chunk_size: ${TABBY_CS_OVERRIDE}/" "$RUN_YML"
+  fi
+  if [ -n "$TABBY_SDH_OVERRIDE" ]; then
+    sed -i -E "s/^  sparse_draft_head:.*/  sparse_draft_head: ${TABBY_SDH_OVERRIDE}/" "$RUN_YML"
+  fi
+  EXL3_AUTOSPLIT_MARGIN_MB="${EXL3_AUTOSPLIT_MARGIN_MB:-96}" bash "$ROOT/scripts/launch_tabby.sh" "$RUN_YML"
+  LOG_FILE="$ROOT/logs/tabby-server.log"
+else
+  ARGS+=(--cache-ram "$CACHE_RAM")
+  args_quoted=$(printf '%q ' "${ARGS[@]}")
+  setsid nohup distrobox enter qwen38-engine -- bash -c "
+    export LD_LIBRARY_PATH=\"/usr/local/cuda-13.0/lib64:\${LD_LIBRARY_PATH:-}\"
+    export GGML_CUDA_FA_VEC_QUANT_MAX_Q='$FA_VEC_MAX_Q'
+    echo \$\$ > '$ROOT/logs/inner.pid'
+    exec '$ROOT/engines/llama.cpp/build/bin/llama-server' --host '$HOST' --port '$PORT' $args_quoted
+  " > "$ROOT/logs/llama-server.log" 2>&1 < /dev/null &
+  echo $! > "$ROOT/logs/server.pid"
+  LOG_FILE="$ROOT/logs/llama-server.log"
+fi
+
+for i in $(seq 1 120); do
+  if curl -fsS "http://${HOST}:${PORT}/v1/models" 2>/dev/null | grep -q '"id"'; then
+    used_mib=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -n1 | tr -d ' ')
+    app_mib=$(nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader,nounits 2>/dev/null | grep -iE 'llama-server|python|tabby|exllama' | awk -F',' '{s+=$2} END{print s+0}')
+    echo "READY in ${i}s (engine=$ENGINE, mode=$MODE) | Model VRAM: ${app_mib} MiB | Total GPU: ${used_mib} MiB"
+    echo "  Web UI:     http://${HOST}:${PORT}/"
+    echo "  OpenAI API: http://${HOST}:${PORT}/v1"
+    exit 0
+  fi
+  sleep 1
+done
+
+echo "ERROR: Server did not become healthy within 120s. Tail of $LOG_FILE:" >&2
+tail -n 30 "$LOG_FILE" >&2
+exit 1
