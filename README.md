@@ -246,6 +246,10 @@ python3 /home/para/llm-engine/scripts/quality_gate.py --base-url http://127.0.0.
 
 ---
 
+## Contributors
+- **[`para-a`](https://github.com/para-a)** — Hardware provisioning, direction, Colab quantization runs, testing & project ownership
+- **Antigravity (Google DeepMind)** — AI Systems Engineering co-author (Blackwell `sm_120` CUDA kernels, `llama.cpp` & `ExLlamaV3` patches, benchmarking harness, containerization, launchers & documentation) — all done with **Gemini 4 Neon xhigh**
+
 ## Credits & References
 - **Methodology:** [`sybil-solutions/inference-optimisation-skill`](https://github.com/sybil-solutions/inference-optimisation-skill)
 - **Blackwell Inspiration:** [`tensorfish/squid5090`](https://github.com/tensorfish/squid5090) (corpus-frequency draft shortlist Lever 19, `L2::256B` streaming prefetch, stochastic prompt-lookup analysis)
