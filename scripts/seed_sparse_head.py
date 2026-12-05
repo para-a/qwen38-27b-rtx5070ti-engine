@@ -83,7 +83,7 @@ counts_f32 = (counts * (target_evidence / float(counts.sum()))).float()
 
 # 5. Evaluate coverage on held-out prose + code + technical markdown
 heldout_paths = [
-    "/home/para/llm-engine/PLAN.md",
+    "/home/para/llm-engine/stages/03_benchmark/output/experiment-log.md",
     "/home/para/llm-engine/scripts/bench.py",
     "/home/para/llm-engine/scripts/quality_gate.py",
     "/tmp/squid5090/tools/kld_corpus.txt",
@@ -98,7 +98,7 @@ if heldout_ids:
     h_all = torch.cat(heldout_ids)
     h_all = h_all[(h_all >= 0) & (h_all < vocab_size)]
     order = torch.argsort(counts_f32, descending=True)
-    print(f"  Held-out evaluation ({h_all.numel()} tokens across PLAN.md, bench.py, quality_gate.py, kld_corpus):")
+    print(f"  Held-out evaluation ({h_all.numel()} tokens across experiment-log.md, bench.py, quality_gate.py, kld_corpus):")
     for cap in [8192, 12288, 16384, 24576, 32768]:
         mask = torch.zeros(vocab_size, dtype=torch.bool)
         mask[order[:cap]] = True

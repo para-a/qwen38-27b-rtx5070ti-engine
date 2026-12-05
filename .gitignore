@@ -1,5 +1,5 @@
 # Large model weights & quantized artifacts (65+ GB)
-models/
+/models/
 *.gguf
 *.safetensors
 *.bin
@@ -7,16 +7,17 @@ models/
 *.pth
 
 # Isolated Distrobox home (contains venv, HF tokens/caches, shell history — NEVER commit)
-box-home/
+/box-home/
 
 # Upstream engine clones & compiled binaries (custom diffs exported under patches/)
-engines/
-skill/
+/engines/
+/skill/
 
 # Runtime logs, PID files, active/temporary configs & raw terminal scratch logs
 logs/*
 !logs/gate_*.json
 runs-*.log
+_archive/raw-run-logs/
 
 # Python & OS scratch
 **/__pycache__/

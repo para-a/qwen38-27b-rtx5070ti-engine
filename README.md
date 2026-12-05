@@ -107,7 +107,7 @@ All decode speeds are **medians of 6 diverse prompts** (Python, C++, creative pr
 
 ## 3. Hardware Baseline & Theoretical Ceilings
 
-Measured directly via [`scripts/gpu_microbench.py`](scripts/gpu_microbench.py) (see [`THEORY.md`](THEORY.md) for full derivations):
+Measured directly via [`scripts/gpu_microbench.py`](scripts/gpu_microbench.py) (see [`_shared/hardware-ceilings.md`](_shared/hardware-ceilings.md) for full derivations):
 
 - **GPU:** NVIDIA GeForce RTX 5070 Ti (`GB203`, Blackwell `sm_120`, 70 SMs, 16,303 MiB GDDR7, Driver `620.73.04`, CUDA UMD `13.5`)
   - **GDDR7 Copy Bandwidth (512 MiB D2D):** **`754.7 GB/s`** median (`765.1 GB/s` peak, 84.2% of 896 GB/s spec)
@@ -179,7 +179,7 @@ Measured directly via [`scripts/gpu_microbench.py`](scripts/gpu_microbench.py) (
 
 ## 6. Key Lessons & Rejected Levers
 
-Every rejected experiment is logged in [`PLAN.md`](PLAN.md) and [`ledger.jsonl`](ledger.jsonl):
+Every rejected experiment is logged in [`_shared/rejected-levers.md`](_shared/rejected-levers.md), [`stages/03_benchmark/output/experiment-log.md`](stages/03_benchmark/output/experiment-log.md), and [`ledger.jsonl`](ledger.jsonl):
 
 - **`nvcc 13.2.78` on `sm_120a`:** Miscompiles `IQ1_S`/`IQ2_S`/`IQ3_S` `MUL_MAT` (`ERR > 0.43`). Always compile `llama.cpp` with CUDA `13.0` inside `qwen38-engine`.
 - **Cold (unseeded) `SparseHead` (`022/022c/022d`):** Starting at `evidence=0` caused `-39.5%` decode loss on diverse prompts. Pre-seeding with `seed_sparse_head.py` completely solved it.
@@ -191,46 +191,55 @@ Every rejected experiment is logged in [`PLAN.md`](PLAN.md) and [`ledger.jsonl`]
 
 ---
 
-## 7. Directory Layout & Maintenance
+## 7. ICM Workspace Layout & Maintenance
+
+This repository follows the **ICM (Interpretable Context Methodology)** **Pipeline + System Map** layout so any person or AI agent can navigate tasks, state, and change-impact in ≤2 hops (<8k tokens): start at [`AGENTS.md`](AGENTS.md) (`GEMINI.md` / `CLAUDE.md` point there).
 
 ```text
 /home/para/llm-engine/
-├── README.md                # This project guide
-├── PLAN.md                  # Full experiment log (runs 000–040) & rejected levers
-├── THEORY.md                # Measured RTX 5070 Ti microbenchmarks & theoretical ceilings
+├── AGENTS.md                # L0 catalog (<60 lines): identity + task router
+├── GEMINI.md / CLAUDE.md    # One-line agent entry pointers to AGENTS.md
+├── CONTEXT.md               # L1 pipeline overview & factory/product map
+├── README.md                # Human/GitHub project guide
+├── _shared/                 # Factory (stable rules): hardware-ceilings, constraints, rejected-levers
+├── _templates/              # Blank starters (stage, object/process cards, bench JSON, Tabby YAML)
+├── _tools/                  # ICM verifiers: links.py, index.py, viz.py
+├── stages/                  # 5-stage gated pipeline (each: CONTEXT.md + output/ + check.md)
+│   ├── 01_environment/      # Frozen CUDA 13.0 Distrobox + roof-line baselines
+│   ├── 02_weights-and-patches/ # Quants, 13 sm_120 patches, SparseHead, kernel tests
+│   ├── 03_benchmark/        # Controlled 6-rep A/B runs -> output/experiment-log.md
+│   ├── 04_quality-gate/     # 6/6 quality + 50%/100% needles -> output/gate-summary.md
+│   └── 05_serve-and-publish/# Promote champions + live warmup + GitHub privacy audit
+├── map/                     # System Map: live/leftover/ghost nouns, verbs & change-impact
+│   ├── AGENTS.md            # Map catalog + naming collisions (fast vs exl3-fast, etc.)
+│   ├── objects/{runtime,engines,configs}/  # Verified object cards + generated _index.md
+│   ├── processes/           # Verified verb cards + generated _index.md
+│   └── effects/CONTEXT.md   # Change-impact index (internal + external consumers)
+├── _archive/                # Superseded Wave 3–6 scripts, legacy PLAN.md & raw logs
 ├── best-config.json         # Machine-readable Phase 5 champion metrics across all 8 modes
 ├── ledger.jsonl             # Raw 6-rep benchmark telemetry for every run
-├── bin/
-│   ├── qwen-serve           # Unified 8-mode launcher (symlinked to ~/.local/bin/qwen-serve)
-│   └── qwen-stop            # Graceful server shutdown + balanced power restore
-├── container/
-│   ├── Containerfile        # Frozen Ubuntu 24.04 + CUDA 13.0.2 definition
-│   └── setup_box.sh         # Distrobox bootstrap script
-├── colab/
-│   └── quantize_exl3.py     # Resumable Colab EXL3 3.00/3.45 bpw quantizer + MTP grafter
-├── configs/tabby/           # Reproducible TabbyAPI YAML configs (021–040)
+├── bin/                     # Unified launchers: qwen-serve, qwen-stop (symlinked in ~/.local/bin)
+├── container/               # Frozen Ubuntu 24.04 + CUDA 13.0.2 Containerfile & setup_box.sh
+├── colab/                   # Resumable Colab EXL3 3.00/3.45 bpw quantizer + MTP grafter
+├── configs/                 # Benchmark specs & active Track A TabbyAPI YAMLs (037–040)
 ├── patches/                 # Exported git format-patch series for all 13 custom commits:
 │   ├── llama.cpp/           #   0001–0006 on ggml-org/llama.cpp @ a07831a (`git am`)
 │   ├── exllamav3/           #   0001–0006 on turboderp-org/exllamav3 @ 8c593e4 (`git am`)
 │   └── tabbyAPI/            #   0001 root `/` -> `/ui/` redirect on d5ed1fe (`git am`)
-├── engines/                 # Local clones & builds (gitignored; reproduced via patches/)
-├── models/                  # Btrfs NOCOW (`chattr +C`) — GGUFs (41 GB) + EXL3 (25 GB)
-├── box-home/                # Isolated Distrobox home, uv Python 3.12 venv & SparseHead cache
-├── logs/                    # Server logs & all 6/6 quality/needle gate JSON records (`gate_*.json`)
-└── scripts/
-    ├── quality_gate.py      # 6-gate harness (chat, thinking, tools, abliteration, 50%/100% needles)
-    ├── seed_sparse_head.py  # Regenerates multi-domain SparseHead token frequency profile
-    ├── gpu_microbench.py    # Bandwidth / GEMM / PCIe Gen5 / NVMe roof-line bench
-    ├── launch_llama.sh      # Low-level Track B container launcher
-    ├── launch_tabby.sh      # Low-level Track A container launcher (`EXL3_AUTOSPLIT_MARGIN_MB=96`)
-    ├── stop_server.sh       # PID-file graceful drain (never uses `pkill -f`)
-    ├── mem_probe.sh         # LLM-isolated VRAM + host RSS + swap monitor
-    └── power_guard.sh       # Safe performance/balanced power-profile guard
+├── scripts/                 # 12 live operational scripts (launch, stop, probe, gate, seed, build)
+├── logs/                    # Verified 6/6 gate JSON records (`gate_*.json`; runtime logs gitignored)
+└── [gitignored runtime]     # engines/, models/ (NOCOW), box-home/ (Distrobox home + venv)
 ```
 
 ### Common Maintenance Commands
 
 ```bash
+# Validate every ICM link, @-pointer, and contract Input path
+python3 -I _tools/links.py
+
+# Regenerate System Map _index.md files after editing map cards
+python3 -I _tools/index.py map/objects/runtime map/objects/engines map/objects/configs map/processes
+
 # Re-seed ExLlamaV3 SparseHead token frequency cache
 distrobox enter qwen38-engine -- /home/para/llm-engine/box-home/venv/bin/python /home/para/llm-engine/scripts/seed_sparse_head.py
 

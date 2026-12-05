@@ -1,4 +1,4 @@
-# Hardware Measurements & Theoretical Ceilings (`THEORY.md`)
+# Hardware Ceilings - measured RTX 5070 Ti roof-lines and KV budgets
 
 Measured on **2026-11-27** inside frozen container `qwen38-engine` (`nvidia/cuda:13.2.1-cudnn-devel-ubuntu24.04`, `PyTorch 2.15.0+cu132`, `CUDA 13.2`, host driver `620.73.04`, CPU profile locked to `performance`, GPU idle before run).
 

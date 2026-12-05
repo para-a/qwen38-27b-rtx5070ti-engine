@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Measure real hardware bandwidth, Tensor Core GEMM TFLOPS, PCIe H2D/D2H bandwidth,
-and NOCOW NVMe sequential read speed for THEORY.md and scripts/ceiling.py."""
+and NOCOW NVMe sequential read speed for _shared/hardware-ceilings.md and scripts/ceiling.py."""
 import json
 import os
 import time
