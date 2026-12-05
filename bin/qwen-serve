@@ -3,9 +3,10 @@
 # 0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored on RTX 5070 Ti (16 GB).
 # Runs entirely inside frozen `qwen38-engine` Distrobox (Ubuntu 24.04 + CUDA 13.0)
 # combining BOTH:
-#   - Track B: Custom Blackwell sm_120 llama.cpp (branch: custom-rtx5070ti @ 7157581)
-#              6 custom kernels: IQ2/IQ3_XXS/Q2_K mmq-few INT8 MMA, L2::256B prefetch,
-#              DFlash2 anchor-row skip, native in-place Q4_0 KV Tensor-Core FA (DKQ=256)
+#   - Track B: Custom Blackwell sm_120 llama.cpp (branch: custom-rtx5070ti)
+#              7 custom kernels: IQ2/IQ3_XXS/Q2_K mmq-few INT8 MMA, L2::256B prefetch,
+#              DFlash2 anchor-row skip, native in-place Q4_0 KV Tensor-Core FA (DKQ=256),
+#              1-bit full-vocab INT8 Tensor-Core draft head proxy (LLAMA_DRAFT_HEAD_PROXY)
 #   - Track A: Custom Colab-quantized ExLlamaV3 (3.00 & 3.45 bpw + MTP + DFlash2-EXL3)
 #              (branch: custom-rtx5070ti @ 13dad37) + pre-seeded SparseHead + TabbyAPI
 #              6 custom patches: -384 MiB qkvz_carrier fix, per-R<=2 INT8 GEMV bypass,
@@ -27,15 +28,15 @@ usage() {
   cat <<'EOF'
 Usage: qwen-serve [OPTIONS]
 
-Modes (Phase 5 champions — all verified <= 14.0 GiB model VRAM, 0 swap, 6/6 quality+needle gates PASS):
-  --mode fast        (default, Track B)  96K ctx  | IQ3_XXS + DFlash2      | 125.4 tok/s OFF / 112.9 ON | 1760/1658 prefill (1085 @ 93K), 13.03 GiB
-  --mode max-iq      (Track B)           64K ctx  | IQ3_S-mtp4 (+0.95% PPL)|  96.3 tok/s (137 Py)       | 1777/1659 prefill (1138 @ 62K), 13.12 GiB
-  --mode exl3-maxiq  (Track A)           32K ctx  | EXL3 3.45bpw + DFlash2 | 119.2 tok/s (195 Py!)      | 1043/1030 prefill, seeded sdh=16k, 13.73 GiB
-  --mode exl3-fast   (Track A)           96K ctx  | EXL3 3.00bpw + DFlash2 | 115.5 tok/s OFF / 96.4 ON  | 1668/1759 prefill, seeded sdh=16k, 13.52 GiB
-  --mode long        (Track A)          160K ctx  | EXL3 3.00bpw + MTP     |  94.6 tok/s (118 Py)       | 1298/1441 prefill (808 @ 93K), 13.38 GiB
-  --mode llama-long  (Track B)      144-160K ctx  | IQ3_XXS-mtp4           |  99.0 tok/s (121 Py)       | 1669/1549 prefill (719 @ 154K!), 13.45 GiB
-  --mode 256k        (Track A)    262,144 native  | EXL3 3.00bpw (3,2 KV)  |  56.3 tok/s (+19.5%!)      | 1070/995  prefill (520+ @ 246K), 13.42 GiB
-  --mode llama-256k  (Track B) 224K-262K native   | IQ2_S (q4_0 KV MMA)    |  63.3 tok/s                | 1742/1618 prefill (612 @ 216K!), 13.58 GiB
+Modes (Phase 6 champions — all verified <= 14.0 GiB model VRAM, 0 swap, 6/6 quality+needle gates PASS):
+  --mode fast        (default, Track B)  96K ctx  | IQ3_XXS + DFlash2 + 1bProxy | 122.8-125.4 OFF / 105.3-112.9 ON | 1718/1590 prefill (1085 @ 93K), ~13.18 GiB
+  --mode max-iq      (Track B)           64K ctx  | IQ3_S-mtp5 + 1bProxy128     | 111.0 tok/s OFF / 100.9 ON (+18%!) | 1750/1593 prefill (1138 @ 62K), ~13.27 GiB
+  --mode exl3-maxiq  (Track A)           32K ctx  | EXL3 3.45bpw + DFlash2      | 119.2 tok/s (195 Py!)            | 1043/1030 prefill, seeded sdh=16k, 13.73 GiB
+  --mode exl3-fast   (Track A)           96K ctx  | EXL3 3.00bpw + DFlash2      | 115.5 tok/s OFF / 96.4 ON        | 1668/1759 prefill, seeded sdh=16k, 13.52 GiB
+  --mode long        (Track A)          160K ctx  | EXL3 3.00bpw + MTP          |  94.6 tok/s (118 Py)             | 1298/1441 prefill (808 @ 93K), 13.38 GiB
+  --mode llama-long  (Track B)      144-160K ctx  | IQ3_XXS-mtp5 + 1bProxy128   | 114.6 tok/s (+12.1%!, 151 Py!)   | 1602/1489 prefill (719 @ 154K!), ~13.60 GiB
+  --mode 256k        (Track A)    262,144 native  | EXL3 3.00bpw (3,2 KV)       |  56.3 tok/s (+19.5%!)            | 1070/995  prefill (520+ @ 246K), 13.42 GiB
+  --mode llama-256k  (Track B) 224K-262K native   | IQ2_S (q4_0 KV MMA)         |  63.3 tok/s                      | 1742/1618 prefill (612 @ 216K!), 13.58 GiB
 
 Options:
   --ctx N         Override context window size (must be multiple of 256 for Track A)
@@ -82,32 +83,35 @@ TABBY_YML=""
 TABBY_SDH_OVERRIDE=""
 TABBY_CS_OVERRIDE=""
 FA_VEC_MAX_Q="2"
+HEAD_PROXY="0"
 ARGS=()
 
 case "$MODE" in
   fast)
     FA_VEC_MAX_Q="2"
+    HEAD_PROXY="256"
     if [ -n "$CTX_OVERRIDE" ]; then
       CTX="$CTX_OVERRIDE"
       UB="256"
-    elif [ "$free_mib" -ge 14000 ]; then
+    elif [ "$free_mib" -ge 14160 ]; then
       CTX="98304"
       UB="512"
-    elif [ "$free_mib" -ge 13800 ]; then
+    elif [ "$free_mib" -ge 13960 ]; then
       CTX="98304"
       UB="256"
-    elif [ "$free_mib" -ge 13200 ]; then
+    elif [ "$free_mib" -ge 13360 ]; then
       CTX="65536"
       UB="256"
-    elif [ "$free_mib" -ge 12900 ]; then
+    elif [ "$free_mib" -ge 13060 ]; then
       CTX="49152"
       UB="256"
-    elif [ "$free_mib" -ge 12450 ]; then
+    elif [ "$free_mib" -ge 12610 ]; then
       CTX="32768"
       UB="256"
     else
       CTX="16384"
       UB="256"
+      HEAD_PROXY="0"
     fi
     ARGS=(
       -m "$ROOT/models/gguf/RVN-GSQ-RCO-IQ3_XXS.gguf"
@@ -121,19 +125,20 @@ case "$MODE" in
     ;;
   max-iq)
     FA_VEC_MAX_Q="2"
+    HEAD_PROXY="128"
     if [ -n "$CTX_OVERRIDE" ]; then
       CTX="$CTX_OVERRIDE"
       UB="256"
-    elif [ "$free_mib" -ge 14000 ]; then
+    elif [ "$free_mib" -ge 14160 ]; then
       CTX="65536"
       UB="512"
-    elif [ "$free_mib" -ge 13700 ]; then
+    elif [ "$free_mib" -ge 13860 ]; then
       CTX="65536"
       UB="256"
-    elif [ "$free_mib" -ge 13300 ]; then
+    elif [ "$free_mib" -ge 13460 ]; then
       CTX="49152"
       UB="256"
-    elif [ "$free_mib" -ge 12900 ]; then
+    elif [ "$free_mib" -ge 13060 ]; then
       CTX="32768"
       UB="256"
     else
@@ -145,23 +150,24 @@ case "$MODE" in
       -a "Qwen3.8-27B-RVN-max-iq"
       -ngl 99 -fit off -ot 'token_embd\.weight=CPU'
       -c "$CTX" -ub "$UB" -np 1 -fa on -ctk q4_0 -ctv q4_0
-      --spec-type draft-mtp --spec-draft-n-max 4 --spec-draft-n-ubatch 16
+      --spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-ubatch 16
       --spec-draft-type-k q4_0 --spec-draft-type-v q4_0 --spec-draft-backend-sampling
       --reasoning-format deepseek
     )
     ;;
   llama-long)
     FA_VEC_MAX_Q="2"
+    HEAD_PROXY="128"
     UB="256"
     if [ -n "$CTX_OVERRIDE" ]; then
       CTX="$CTX_OVERRIDE"
-    elif [ "$free_mib" -ge 14100 ]; then
+    elif [ "$free_mib" -ge 14260 ]; then
       CTX="163840"
-    elif [ "$free_mib" -ge 13800 ]; then
+    elif [ "$free_mib" -ge 13960 ]; then
       CTX="147456"
-    elif [ "$free_mib" -ge 13300 ]; then
+    elif [ "$free_mib" -ge 13460 ]; then
       CTX="114688"
-    elif [ "$free_mib" -ge 12700 ]; then
+    elif [ "$free_mib" -ge 12860 ]; then
       CTX="81920"
     else
       CTX="49152"
@@ -171,7 +177,7 @@ case "$MODE" in
       -a "Qwen3.8-27B-RVN-llama-long"
       -ngl 99 -fit off -ot 'token_embd\.weight=CPU'
       -c "$CTX" -ub "$UB" -np 1 -fa on -ctk q4_0 -ctv q4_0
-      --spec-type draft-mtp --spec-draft-n-max 4 --spec-draft-n-ubatch 16
+      --spec-type draft-mtp --spec-draft-n-max 5 --spec-draft-n-ubatch 16
       --spec-draft-type-k q4_0 --spec-draft-type-v q4_0 --spec-draft-backend-sampling
       --reasoning-format deepseek
     )
@@ -314,6 +320,7 @@ else
   setsid nohup distrobox enter qwen38-engine -- bash -c "
     export LD_LIBRARY_PATH=\"/usr/local/cuda-13.0/lib64:\${LD_LIBRARY_PATH:-}\"
     export GGML_CUDA_FA_VEC_QUANT_MAX_Q='$FA_VEC_MAX_Q'
+    export LLAMA_DRAFT_HEAD_PROXY='$HEAD_PROXY'
     echo \$\$ > '$ROOT/logs/inner.pid'
     exec '$ROOT/engines/llama.cpp/build/bin/llama-server' --host '$HOST' --port '$PORT' $args_quoted
   " > "$ROOT/logs/llama-server.log" 2>&1 < /dev/null &

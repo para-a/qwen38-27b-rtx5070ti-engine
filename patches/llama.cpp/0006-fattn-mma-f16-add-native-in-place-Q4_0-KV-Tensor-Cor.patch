@@ -1,7 +1,7 @@
 From 71575818db1e4d61dbe5f555c6964655c1310fd6 Mon Sep 17 00:00:00 2001
 From: para <para@localhost>
 Date: Mon, 30 Nov 2026 16:21:06 +0100
-Subject: [PATCH 6/6] fattn-mma-f16: add native in-place Q4_0 KV Tensor-Core
+Subject: [PATCH 6/7] fattn-mma-f16: add native in-place Q4_0 KV Tensor-Core
  MMA for DKQ=256, DV=256
 
 ---

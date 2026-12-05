@@ -1,7 +1,7 @@
 From ef7c1d4506a7df622a99ab0ccac9e67d94b2c7c9 Mon Sep 17 00:00:00 2001
 From: para <para@localhost>
 Date: Fri, 27 Nov 2026 16:19:51 +0100
-Subject: [PATCH 1/6] ggml-cuda: add Blackwell mmq-few INT8 MMA decoders for
+Subject: [PATCH 1/7] ggml-cuda: add Blackwell mmq-few INT8 MMA decoders for
  IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS and RTX 5070 Ti thresholds
 
 ---

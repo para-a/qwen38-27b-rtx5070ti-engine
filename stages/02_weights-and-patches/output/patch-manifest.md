@@ -1,13 +1,14 @@
-# Patch & Weight Manifest - 13 verified sm_120 patches and custom quants
+# Patch & Weight Manifest - 14 verified sm_120 patches and custom quants
 
-## 1. Track B — `llama.cpp` (`custom-rtx5070ti @ 7157581`, base `a07831a`)
-- Exported patches: [UPSTREAM_BASE.txt](../../../patches/llama.cpp/UPSTREAM_BASE.txt) (`0001`–`0006`, `+527 / -55` lines across 6 files):
+## 1. Track B — `llama.cpp` (`custom-rtx5070ti @ cf83ac0`, base `a07831a`)
+- Exported patches: [UPSTREAM_BASE.txt](../../../patches/llama.cpp/UPSTREAM_BASE.txt) (`0001`–`0007`, `+1,095 / -80` lines across 24 files):
   1. `ef7c1d4` — Blackwell `mmq-few` INT8 MMA decoders (`IQ2_XXS`/`IQ2_XS`/`IQ2_S`/`IQ3_XXS`) + RTX 5070 Ti `min_ncols` (`568/568` `test-backend-ops` PASS)
   2. `7c3f449` — Half-LUT `LDG.E.64` + warp shuffle
   3. `69b2660` — DFlash2 unused anchor-row skip before `lm_head` & `top_k` (256/256 bit-exact greedy)
   4. `e351b4f` — `GGML_CUDA_FA_VEC_QUANT_MAX_Q` routing knob
   5. `172def9` — `Q2_K` INT8 MMA (`45.83 TFLOPS`, `0` register spills, `56/56 MUL_MAT` + `11/11 MUL_MAT_ID` PASS) + `L2::256B` streaming `cp.async`
   6. `7157581` — Native in-place `Q4_0` KV Tensor-Core `fattn-mma-f16` (`DKQ=256, DV=256`, `4,532/4,532 FLASH_ATTN_EXT` PASS, zero F16 KV scratchpad)
+  7. `cf83ac0` — **Phase 6:** 1-bit full-vocab (`248,320`) Blackwell INT8 Tensor Core draft head proxy (`GGML_OP_HEAD_PROXY_1BIT`, `head-proxy.cu`, `REG:40, SMEM:0, SPILL:0`, `255.3 us` @ `626.4 GB/s`, `152.5 MiB` VRAM, 0% vocab truncation, 534/534 `TOP_K` & 239/239 `GET_ROWS` PASS) for both `MTP` (`qwen35.cpp`) and `DFlash2` (`dflash.cpp`/`dflash2.cpp`)
 - Local GGUFs (`models/gguf/`, 41 GB): `RVN-GSQ-RCO-IQ3_XXS.gguf`, `RVN-GSQ-RCO-IQ3_S-mtp.gguf`, `RVN-Qwen3.8-27B-Heretic-GSQ-RCO-IQ3_XXS-mtp.gguf`, `RVN-Qwen3.8-27B-Heretic-GSQ-RCO-IQ2_S-mtp.gguf`, `Qwen3.8-27B-DFlash2-Q4_K_M.gguf`.
 
 ## 2. Track A — `ExLlamaV3` (`custom-rtx5070ti @ 13dad37`, base `8c593e4` / `v1.6.7`) & `TabbyAPI` (`8996f50`, base `d5ed1fe`)

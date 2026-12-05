@@ -2,5 +2,5 @@
 # Engines
 
 - [exllamav3-patches](exllamav3-patches.md) - Six custom ExLlamaV3 sm_120 patches (-384 MiB leak fix, R<=2 INT8 GEMV bypass, SparseHead fixes) and seeder (verified)
-- [llama-cpp-patches](llama-cpp-patches.md) - Six custom Blackwell sm_120 llama.cpp patches (mmq-few INT8 MMA, DFlash2 skip, native Q4_0 KV FA) (verified)
+- [llama-cpp-patches](llama-cpp-patches.md) - Seven custom Blackwell sm_120 llama.cpp patches (mmq-few INT8 MMA, DFlash2 skip, Q4_0 KV FA, 1-bit head proxy) (verified)
 - [tabbyapi-webui](tabbyapi-webui.md) - TabbyAPI OpenAI server wrapper, root / -> /ui/ Web UI redirect patch, and DDR5 sysmem tiering (verified)

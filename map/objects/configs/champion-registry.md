@@ -3,8 +3,8 @@ type: object
 cluster: configs
 universe: live
 status: verified
-verified_date: 2026-12-05
-verified_ref: 25b9181
+verified_date: 2026-12-06
+verified_ref: cf83ac0
 entity: best-config.json
 description: Champion telemetry registry, active Track A YAML templates (037–040), and raw benchmark ledger
 ---
@@ -26,7 +26,7 @@ Separates active serving presets (`configs/tabby/037*`–`040*` + `best-config.j
   - `configs/tabby/039a-exl3-300-mtp-160k-p5-nosdh.yml` (`long`)
   - `configs/tabby/040-exl3-300-nonspec-256k-p5.yml` (`256k`)
 - Champion record: `best-config.json` (default mode, commit SHAs across all 3 engines, verified metrics for all 8 modes).
-- Raw telemetry: `ledger.jsonl` (86 JSON lines across Phases 0–5).
+- Raw telemetry: `ledger.jsonl` (110 JSON lines across Phases 0–6).
 
 Citations: `best-config.json:1-177`, `bin/qwen-serve:191-235`, `ledger.jsonl:1-86`
 

@@ -2,9 +2,9 @@
   "champion_default": {
     "mode": "fast",
     "command": "qwen-serve --mode fast",
-    "engine": "llama.cpp (custom-rtx5070ti @ 7157581, CUDA 13.0 sm_120a inside frozen qwen38-engine container)",
+    "engine": "llama.cpp (custom-rtx5070ti @ cf83ac0, CUDA 13.0 sm_120a inside frozen qwen38-engine container)",
     "model": "0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored (RVN-GSQ-RCO-IQ3_XXS.gguf)",
-    "drafter": "incoai/Qwen3.8-27B-DFlash2 (Q4_K_M, block_size=8)",
+    "drafter": "incoai/Qwen3.8-27B-DFlash2 (Q4_K_M, block_size=8, LLAMA_DRAFT_HEAD_PROXY=256)",
     "context_tokens": 98304,
     "kv_cache": "q4_0 / q4_0 (native in-place Tensor-Core MMA FA, GGML_CUDA_FA_VEC_QUANT_MAX_Q=2)",
     "metrics": {
@@ -24,7 +24,7 @@
   "engines": {
     "llama_cpp": {
       "branch": "custom-rtx5070ti",
-      "head": "7157581",
+      "head": "cf83ac0",
       "upstream_base": "a07831a",
       "commits": [
         "ef7c1d4: Blackwell mmq-few INT8 MMA decoders (IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS) + RTX 5070 Ti thresholds",
@@ -32,7 +32,8 @@
         "69b2660: DFlash2 unused anchor-row skip before lm_head & top-k",
         "e351b4f: GGML_CUDA_FA_VEC_QUANT_MAX_Q knob",
         "172def9: Q2_K INT8 MMA decoder + L2::256B streaming cp.async prefetch",
-        "7157581: Native in-place Q4_0 KV Tensor-Core fattn-mma-f16 (DKQ=256, DV=256, zero F16 scratchpad)"
+        "7157581: Native in-place Q4_0 KV Tensor-Core fattn-mma-f16 (DKQ=256, DV=256, zero F16 scratchpad)",
+        "cf83ac0: 1-bit full-vocab INT8 Tensor-Core draft head proxy (LLAMA_DRAFT_HEAD_PROXY, 152.5 MiB, 0 spills, 626 GB/s)"
       ]
     },
     "exllamav3": {
@@ -56,33 +57,35 @@
   },
   "verified_modes": {
     "fast": {
-      "run_id": "033d / 033b",
-      "engine": "llama.cpp @ 7157581",
-      "quant": "GSQ-RCO IQ3_XXS + DFlash2 Q4_K_M",
+      "run_id": "041b / 041c / 041i (Ph. 6) & 033d / 033b (Ph. 5)",
+      "engine": "llama.cpp @ cf83ac0",
+      "quant": "GSQ-RCO IQ3_XXS + DFlash2 Q4_K_M + 1-bit Head Proxy K=256",
       "ctx": 98304,
-      "c1_tok_s": 125.41,
-      "think_tok_s": 112.87,
-      "python_tok_s": 186.32,
-      "prefill_4k_tok_s": 1760.3,
-      "prefill_32k_tok_s": 1658.1,
+      "c1_tok_s": 122.78,
+      "c1_tok_s_peak_ph5": 125.41,
+      "think_tok_s": 105.34,
+      "python_tok_s": 198.32,
+      "prefill_4k_tok_s": 1717.7,
+      "prefill_32k_tok_s": 1589.8,
       "prefill_max_needle_tok_s": 1085.3,
-      "vram_gib": 13.03,
+      "vram_gib": 13.18,
       "needle_tokens": 92573,
-      "gate": "6/6 PASS"
+      "gate": "6/6 PASS (gate_p6_fast.json)"
     },
     "max-iq": {
-      "run_id": "036",
-      "engine": "llama.cpp @ 7157581",
-      "quant": "GSQ-RCO IQ3_S-mtp4 (+0.95% PPL)",
+      "run_id": "042d / 042h (Ph. 6)",
+      "engine": "llama.cpp @ cf83ac0",
+      "quant": "GSQ-RCO IQ3_S-mtp5 + 1-bit Head Proxy K=128 (+0.95% PPL)",
       "ctx": 65536,
-      "c1_tok_s": 96.27,
-      "python_tok_s": 137.32,
-      "prefill_4k_tok_s": 1777.1,
-      "prefill_32k_tok_s": 1658.9,
+      "c1_tok_s": 110.99,
+      "think_tok_s": 100.85,
+      "python_tok_s": 154.23,
+      "prefill_4k_tok_s": 1749.5,
+      "prefill_32k_tok_s": 1593.1,
       "prefill_max_needle_tok_s": 1138.4,
-      "vram_gib": 13.12,
+      "vram_gib": 13.27,
       "needle_tokens": 61724,
-      "gate": "6/6 PASS"
+      "gate": "6/6 PASS (gate_p6_maxiq.json)"
     },
     "exl3-maxiq": {
       "run_id": "038a",
@@ -125,18 +128,18 @@
       "gate": "6/6 PASS"
     },
     "llama-long": {
-      "run_id": "034",
-      "engine": "llama.cpp @ 7157581",
-      "quant": "GSQ-RCO IQ3_XXS-mtp4 (q4_0 KV MMA)",
+      "run_id": "043b (Ph. 6)",
+      "engine": "llama.cpp @ cf83ac0",
+      "quant": "GSQ-RCO IQ3_XXS-mtp5 + 1-bit Head Proxy K=128 (q4_0 KV MMA)",
       "ctx": 163840,
-      "c1_tok_s": 99.0,
-      "python_tok_s": 121.31,
-      "prefill_4k_tok_s": 1669.1,
-      "prefill_32k_tok_s": 1549.2,
+      "c1_tok_s": 114.63,
+      "python_tok_s": 150.78,
+      "prefill_4k_tok_s": 1601.7,
+      "prefill_32k_tok_s": 1489.0,
       "prefill_max_needle_tok_s": 719.2,
-      "vram_gib": 13.45,
+      "vram_gib": 13.60,
       "needle_tokens": 154123,
-      "gate": "6/6 PASS"
+      "gate": "6/6 PASS (gate_p6_llama_long.json)"
     },
     "256k": {
       "run_id": "040",

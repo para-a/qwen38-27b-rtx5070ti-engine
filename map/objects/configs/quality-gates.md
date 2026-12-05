@@ -3,15 +3,15 @@ type: object
 cluster: configs
 universe: live
 status: verified
-verified_date: 2026-12-05
-verified_ref: 25b9181
+verified_date: 2026-12-06
+verified_ref: cf83ac0
 entity: scripts/quality_gate.py
 description: 6-gate qualification harness (chat, thinking, tools, abliteration, 50%/100% needles) and saved JSON verdicts
 ---
 
 # quality-gates
 
-Verification harness (`scripts/quality_gate.py`) and its 16 committed JSON proof artifacts (`logs/gate_*.json`) gating every mode before promotion into `bin/qwen-serve`.
+Verification harness (`scripts/quality_gate.py`) and its 19 committed JSON proof artifacts (`logs/gate_*.json`) gating every mode before promotion into `bin/qwen-serve`.
 
 ## Why this shape
 
@@ -27,7 +27,7 @@ Citations: `scripts/quality_gate.py:49-58,198-223`, `.gitignore:15-16`
 
 ## Connected to
 
-- **owns:** `logs/gate_*.json` (16 verified JSON records)
+- **owns:** `logs/gate_*.json` (19 verified JSON records)
 - **owned-by:** [04_quality-gate](../../../stages/04_quality-gate/CONTEXT.md)
 - **joins:** [champion-registry](champion-registry.md), [process-and-power](../runtime/process-and-power.md)
 - **looks-like-but-is-not:** `logs/llama-server.log` and `logs/tabby-server.log` (ephemeral runtime logs, gitignored)

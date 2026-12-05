@@ -1,7 +1,7 @@
 From 172def9141b4bfabca6fdc65cd26000cb12a60b7 Mon Sep 17 00:00:00 2001
 From: para <para@localhost>
 Date: Mon, 30 Nov 2026 16:21:06 +0100
-Subject: [PATCH 5/6] mmq-few: add Q2_K INT8 MMA decoder and L2::256B streaming
+Subject: [PATCH 5/7] mmq-few: add Q2_K INT8 MMA decoder and L2::256B streaming
  cp.async prefetch
 
 ---

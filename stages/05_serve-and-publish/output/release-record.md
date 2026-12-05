@@ -1,5 +1,6 @@
-# Release Record - Phase 5 live deployment & GitHub publication
+# Release Record - Phase 6 live deployment & GitHub publication
 
-- **Champions promoted:** All 8 modes updated in [best-config.json](../../../best-config.json) and [bin/qwen-serve](../../../bin/qwen-serve) (with `~800 MiB` VMM/browser VRAM auto-fit cushion, `12,288 MiB` lazy DDR5 prompt cache, built-in Web UI at `http://127.0.0.1:8000/`, and eager 1-token CUDA warmup check).
-- **Live verification:** `qwen-serve --mode fast` verified `READY` with `203.3 tok/s` live generation (`37/42` draft accepted) and `720 MiB` free GPU headroom remaining; host power profile restored to `balanced`.
-- **GitHub repository:** `https://github.com/para-a/qwen38-27b-rtx5070ti-engine` (`main`), audited `0` secrets, `0` personal emails, `0` binary weights/caches committed, all 13 engine commits exported cleanly under `patches/`.
+- **Phase 6 Blackwell 1-bit full-vocab head proxy (`cf83ac0`):** Promoted `LLAMA_DRAFT_HEAD_PROXY` (`K=256` on `fast`, `K=128` + `--spec-draft-n-max 5` on `max-iq` & `llama-long`) across [best-config.json](../../../best-config.json) and [bin/qwen-serve](../../../bin/qwen-serve) (`+18.1%` on `max-iq` → `111.0 tok/s`, `+12.1%` clock-matched on `llama-long` → `114.6 tok/s`, `-21.8%` draft ms on `fast`, all 6/6 quality + needle gates PASS, `+160 MiB` VRAM tier headroom).
+- **NVFP4 / Basalt 16 GB evaluation:** Documented clean RTX 5070 Ti `sm_120` `NVFP4`/`MXFP4` microbenchmarks (`237.4 TFLOPS` prefill vs `54.84 us` `n=8`) and 16 GB VRAM/bandwidth limits in [_shared/hardware-ceilings.md](../../../_shared/hardware-ceilings.md) and [_shared/rejected-levers.md](../../../_shared/rejected-levers.md).
+- **Live verification:** `qwen-serve --mode fast` verified `READY` with live completion check and host power profile restored to `balanced`.
+- **GitHub repository:** `https://github.com/para-a/qwen38-27b-rtx5070ti-engine` (`main`), audited `0` secrets, `0` personal emails, `0` binary weights/caches committed, all 14 engine commits (`7` `llama.cpp`, `6` `ExLlamaV3`, `1` `TabbyAPI`) exported cleanly under `patches/`.

@@ -1,7 +1,7 @@
 From 69b266028b0fb2761df50cb8cedd23b92368f6ed Mon Sep 17 00:00:00 2001
 From: para <para@localhost>
 Date: Fri, 27 Nov 2026 16:34:25 +0100
-Subject: [PATCH 3/6] dflash2: skip unused anchor row before lm_head and
+Subject: [PATCH 3/7] dflash2: skip unused anchor row before lm_head and
  selector top-k
 
 ---

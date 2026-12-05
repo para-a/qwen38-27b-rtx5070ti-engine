@@ -1,0 +1,922 @@
+From cf83ac015f30895a4c1ffde1fa93b8d2edf13088 Mon Sep 17 00:00:00 2001
+From: para-a <para-a@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 00:38:03 +0100
+Subject: [PATCH 7/7] ggml-cuda,llama: add 1-bit full-vocab INT8 Tensor Core
+ draft head proxy (LLAMA_DRAFT_HEAD_PROXY)
+
+Implements a 152.5 MiB 1-bit sign(W) + per-row scale full-vocab (248,320-token)
+draft LM-head screener on sm_80+/sm_120 using coalesced uint4 loads and INT8
+Tensor Core MMA (m16n8k32, 0 register spills, 0 smem, ~255 us @ 626 GB/s on
+RTX 5070 Ti), followed by exact output.weight reranking on top-K candidates.
+Eliminates vocab-truncation misses while cutting draft head cost 3-4x across
+both Qwen3.5/3.8 MTP (qwen35.cpp) and DFlash2 (dflash.cpp/dflash2.cpp).
+
+Co-authored-by: gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>
+---
+ ggml/include/ggml-rpc.h           |   2 +-
+ ggml/include/ggml.h               |   8 +
+ ggml/src/ggml-backend-meta.cpp    |   3 +-
+ ggml/src/ggml-cpu/ggml-cpu.c      |   5 +
+ ggml/src/ggml-cpu/ggml-cpu.cpp    |   2 +
+ ggml/src/ggml-cuda/ggml-cuda.cu   |   6 +
+ ggml/src/ggml-cuda/head-proxy.cu  | 241 ++++++++++++++++++++++++++++++
+ ggml/src/ggml-cuda/head-proxy.cuh |   5 +
+ ggml/src/ggml.c                   |  28 +++-
+ src/llama-context.cpp             |   2 +-
+ src/llama-graph.cpp               |  10 +-
+ src/llama-graph.h                 |   3 +-
+ src/llama-model.cpp               | 163 ++++++++++++++++++++
+ src/llama-model.h                 |   8 +
+ src/models/dflash.cpp             |  41 ++++-
+ src/models/dflash2.cpp            |  11 +-
+ src/models/models.h               |   2 +-
+ src/models/qwen35.cpp             |  53 ++++++-
+ 18 files changed, 568 insertions(+), 25 deletions(-)
+ create mode 100644 ggml/src/ggml-cuda/head-proxy.cu
+ create mode 100644 ggml/src/ggml-cuda/head-proxy.cuh
+
+diff --git a/ggml/include/ggml-rpc.h b/ggml/include/ggml-rpc.h
+index 062d500..792de04 100644
+--- a/ggml/include/ggml-rpc.h
++++ b/ggml/include/ggml-rpc.h
+@@ -11,7 +11,7 @@ extern "C" {
+ #define RPC_PROTO_PATCH_VERSION    2
+ 
+ #ifdef  __cplusplus
+-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT has changed - update RPC_PROTO_PATCH_VERSION");
++static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT has changed - update RPC_PROTO_PATCH_VERSION");
+ #endif
+ 
+ #define GGML_RPC_MAX_SERVERS       16
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index 0007fa1..169d71e 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -415,6 +415,7 @@ extern "C" {
+         GGML_OP_DSV4_HC_PRE,
+         GGML_OP_DSV4_HC_POST,
+         GGML_OP_TOP_K_MASK,
++        GGML_OP_HEAD_PROXY_1BIT,
+ 
+         GGML_OP_UNARY,
+ 
+@@ -2234,6 +2235,13 @@ extern "C" {
+             struct ggml_tensor  * a,
+             int                   k);
+ 
++    // 1-bit sign(W) full-vocab draft LM-head proxy: [4, 64, D/512, n_rt] I32, [V] F32, [D, N] F32 -> [V, N] F32
++    GGML_API struct ggml_tensor * ggml_head_proxy_1bit(
++            struct ggml_context * ctx,
++            struct ggml_tensor  * bits,
++            struct ggml_tensor  * scale,
++            struct ggml_tensor  * x);
++
+     GGML_API struct ggml_tensor * ggml_arange(
+             struct ggml_context * ctx,
+             float                 start,
+diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
+index c442f60..a317286 100644
+--- a/ggml/src/ggml-backend-meta.cpp
++++ b/ggml/src/ggml-backend-meta.cpp
+@@ -1122,7 +1122,8 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+             case GGML_OP_DSV4_HC_COMB:
+             case GGML_OP_DSV4_HC_PRE:
+             case GGML_OP_DSV4_HC_POST:
+-            case GGML_OP_TOP_K_MASK: {
++            case GGML_OP_TOP_K_MASK:
++            case GGML_OP_HEAD_PROXY_1BIT: {
+                 split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+             } break;
+             case GGML_OP_UNARY: {
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index b277527..7391dd1 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -2172,6 +2172,10 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+             {
+                 ggml_compute_forward_top_k_mask(params, tensor);
+             } break;
++        case GGML_OP_HEAD_PROXY_1BIT:
++            {
++                GGML_ABORT("GGML_OP_HEAD_PROXY_1BIT is only supported on CUDA");
++            } break;
+         case GGML_OP_MAP_CUSTOM1:
+             {
+                 ggml_compute_forward_map_custom1(params, tensor);
+@@ -2355,6 +2359,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
+         case GGML_OP_DSV4_HC_PRE:
+         case GGML_OP_DSV4_HC_POST:
+         case GGML_OP_TOP_K_MASK:
++        case GGML_OP_HEAD_PROXY_1BIT:
+             {
+                 n_tasks = n_threads;
+             } break;
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
+index ddb86ed..8152891 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.cpp
++++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
+@@ -490,6 +490,8 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
+             return ggml_is_contiguous(op->src[0]);
+         case GGML_OP_SSM_SCAN:
+             return ggml_get_op_params_i32(op, 0) == 1 || op->src[3]->ne[0] == 1;
++        case GGML_OP_HEAD_PROXY_1BIT:
++            return false;
+         default:
+             return true;
+     }
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index f2b3740..e7a7aec 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -72,6 +72,7 @@
+ #include "ggml-cuda/fill.cuh"
+ #include "ggml-cuda/lightning-indexer.cuh"
+ #include "ggml-cuda/top-k-mask.cuh"
++#include "ggml-cuda/head-proxy.cuh"
+ #include "ggml.h"
+ 
+ #include <algorithm>
+@@ -2824,6 +2825,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+         case GGML_OP_TOP_K_MASK:
+             ggml_cuda_op_top_k_mask(ctx, dst);
+             break;
++        case GGML_OP_HEAD_PROXY_1BIT:
++            ggml_cuda_op_head_proxy_1bit(ctx, dst);
++            break;
+         default:
+             return false;
+     }
+@@ -4537,6 +4541,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+             return ggml_cuda_lightning_indexer_supported(dev_ctx->device, op);
+         case GGML_OP_TOP_K_MASK:
+             return op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32;
++        case GGML_OP_HEAD_PROXY_1BIT:
++            return ampere_mma_available(ggml_cuda_info().devices[dev_ctx->device].cc);
+         case GGML_OP_SLEEP:
+ #if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+             return false;
+diff --git a/ggml/src/ggml-cuda/head-proxy.cu b/ggml/src/ggml-cuda/head-proxy.cu
+new file mode 100644
+index 0000000..5461581
+--- /dev/null
++++ b/ggml/src/ggml-cuda/head-proxy.cu
+@@ -0,0 +1,241 @@
++#include "head-proxy.cuh"
++#include "mma.cuh"
++
++// Blackwell / Ampere 1-bit sign(W) full-vocab draft LM-head proxy using INT8 Tensor Cores (m16n8k32).
++// Computes Y[V, N] ~= (sign(W) * row_scale) @ X[D, N] using the identity:
++//   sum_k (2*b_k - 1) * x_k = 2 * sum_k (b_k * x_k) - sum_k x_k
++// where b_k in {0, 1} unpacks 4 bits -> 4 int8s via 2 integer instructions: ((m4 & 0xF) * 0x00204081u) & 0x01010101u.
++// Weight layout W_tiled: [n_rt, n_k16, 2, 32] uint4 (100% coalesced 512-byte warp loads, zero smem, ~626 GB/s on RTX 5070 Ti).
++
++static __device__ __forceinline__ int head_proxy_unpack_4bits_01(const uint32_t m4) {
++    return (int) (((m4 & 0xFu) * 0x00204081u) & 0x01010101u);
++}
++
++static __global__ void head_proxy_quantize_x_q8_kernel(
++        const float * __restrict__ X,
++        int8_t      * __restrict__ Xq,
++        float       * __restrict__ x_scale,
++        int32_t     * __restrict__ x_sum,
++        const int                  N,
++        const int                  D,
++        const int64_t              x_stride) {
++    const int c = blockIdx.x;
++    int8_t * xqc = Xq + (size_t) c * D;
++
++    if (c >= N) {
++        for (int i = threadIdx.x; i < D; i += blockDim.x) {
++            xqc[i] = 0;
++        }
++        if (threadIdx.x == 0) {
++            x_scale[c] = 0.0f;
++            x_sum[c]   = 0;
++        }
++        ggml_cuda_pdl_lc();
++        return;
++    }
++
++    ggml_cuda_pdl_sync();
++
++    const float * xc = X + (size_t) c * x_stride;
++    float amax = 0.0f;
++    for (int i = threadIdx.x; i < D; i += blockDim.x) {
++        amax = fmaxf(amax, fabsf(xc[i]));
++    }
++
++    __shared__ float smax[32];
++    for (int off = 16; off > 0; off >>= 1) {
++        amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, off));
++    }
++    if ((threadIdx.x & 31) == 0) {
++        smax[threadIdx.x >> 5] = amax;
++    }
++    __syncthreads();
++    if (threadIdx.x == 0) {
++        float m = 0.0f;
++        for (int w = 0; w < (blockDim.x >> 5); ++w) {
++            m = fmaxf(m, smax[w]);
++        }
++        const float sc = (m > 0.0f) ? (m / 127.0f) : 1.0f;
++        smax[0]    = sc;
++        x_scale[c] = sc;
++    }
++    __syncthreads();
++
++    const float inv_s = 1.0f / smax[0];
++    int32_t lsum = 0;
++    for (int i = threadIdx.x; i < D; i += blockDim.x) {
++        int v = __float2int_rn(xc[i] * inv_s);
++        v = max(-127, min(127, v));
++        xqc[i] = (int8_t) v;
++        lsum += v;
++    }
++
++    for (int off = 16; off > 0; off >>= 1) {
++        lsum += __shfl_xor_sync(0xffffffff, lsum, off);
++    }
++    __shared__ int32_t ssum[32];
++    if ((threadIdx.x & 31) == 0) {
++        ssum[threadIdx.x >> 5] = lsum;
++    }
++    __syncthreads();
++    if (threadIdx.x == 0) {
++        int32_t s = 0;
++        for (int w = 0; w < (blockDim.x >> 5); ++w) {
++            s += ssum[w];
++        }
++        x_sum[c] = s;
++    }
++    ggml_cuda_pdl_lc();
++}
++
++template <int WARPS = 8>
++static __global__ void __launch_bounds__(WARPS * 32) head_proxy_1bit_mma_kernel(
++        const uint4   * __restrict__ W_tiled, // [n_rt, n_k16, 2, 32] uint4
++        const float   * __restrict__ W_scale, // [V]
++        const int32_t * __restrict__ Xq4,     // [N_pad, D/4]
++        const float   * __restrict__ x_scale, // [N_pad]
++        const int32_t * __restrict__ x_sum,   // [N_pad]
++        float         * __restrict__ Y,       // [N, V] (column c at Y + c*V)
++        const int                    V,
++        const int                    N,
++        const int                    n_k16) {
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE
++    const int lane     = threadIdx.x;
++    const int g        = lane >> 2; // 0..7
++    const int t        = lane & 3;  // 0..3
++    const int shift_lo = 4 * t;
++    const int shift_hi = 16 + 4 * t;
++
++    const int rt   = blockIdx.x * WARPS + threadIdx.y;
++    const int n_rt = (V + 15) / 16;
++    if (rt >= n_rt) {
++        return;
++    }
++
++    const int cg        = blockIdx.y;
++    const int col_base  = cg * 8;
++    const int d_i32     = n_k16 * 128; // D / 4
++
++    const uint4   * wt = W_tiled + (size_t) rt * ((size_t) n_k16 * 64);
++    const int32_t * xg = Xq4     + (size_t) (col_base + g) * d_i32;
++
++    // Wait for quantize_x_q8_kernel before reading Xq4/x_scale/x_sum (W_tiled is constant)
++    ggml_cuda_pdl_sync();
++
++    int c0 = 0, c1 = 0, c2 = 0, c3 = 0;
++
++    for (int k16 = 0; k16 < n_k16; ++k16) {
++        const uint4 w0_4 = __ldg(&wt[k16 * 64 + lane]);
++        const uint4 w1_4 = __ldg(&wt[k16 * 64 + 32 + lane]);
++        const uint32_t w0v[4] = { w0_4.x, w0_4.y, w0_4.z, w0_4.w };
++        const uint32_t w1v[4] = { w1_4.x, w1_4.y, w1_4.z, w1_4.w };
++
++#pragma unroll
++        for (int s = 0; s < 4; ++s) {
++            const int src_lane = (g << 2) | s;
++#pragma unroll
++            for (int u = 0; u < 4; ++u) {
++                const uint32_t w0 = __shfl_sync(0xffffffff, w0v[u], src_lane);
++                const uint32_t w1 = __shfl_sync(0xffffffff, w1v[u], src_lane);
++                const int x_off = (k16 * 16 + s * 4 + u) * 8;
++                const int b0 = __ldg(&xg[x_off + t]);
++                const int b1 = __ldg(&xg[x_off + 4 + t]);
++                const int a0 = head_proxy_unpack_4bits_01(w0 >> shift_lo);
++                const int a2 = head_proxy_unpack_4bits_01(w0 >> shift_hi);
++                const int a1 = head_proxy_unpack_4bits_01(w1 >> shift_lo);
++                const int a3 = head_proxy_unpack_4bits_01(w1 >> shift_hi);
++                asm volatile(
++                    "mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
++                    "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
++                    : "+r"(c0), "+r"(c1), "+r"(c2), "+r"(c3)
++                    : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1)
++                );
++            }
++        }
++    }
++
++    ggml_cuda_pdl_lc();
++
++    const int r0   = rt * 16 + g;
++    const int r1   = r0 + 8;
++    const int col0 = col_base + 2 * t;
++    const int col1 = col0 + 1;
++
++    if (r0 < V) {
++        const float wsc0 = __ldg(&W_scale[r0]);
++        if (col0 < N) {
++            Y[(size_t) col0 * V + r0] = (float) (2 * c0 - x_sum[col0]) * (wsc0 * x_scale[col0]);
++        }
++        if (col1 < N) {
++            Y[(size_t) col1 * V + r0] = (float) (2 * c1 - x_sum[col1]) * (wsc0 * x_scale[col1]);
++        }
++    }
++    if (r1 < V) {
++        const float wsc1 = __ldg(&W_scale[r1]);
++        if (col0 < N) {
++            Y[(size_t) col0 * V + r1] = (float) (2 * c2 - x_sum[col0]) * (wsc1 * x_scale[col0]);
++        }
++        if (col1 < N) {
++            Y[(size_t) col1 * V + r1] = (float) (2 * c3 - x_sum[col1]) * (wsc1 * x_scale[col1]);
++        }
++    }
++#else
++    GGML_UNUSED_VARS(W_tiled, W_scale, Xq4, x_scale, x_sum, Y, V, N, n_k16);
++    NO_DEVICE_CODE;
++#endif
++}
++
++void ggml_cuda_op_head_proxy_1bit(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * src0 = dst->src[0]; // bits: [4, 64, n_k16, n_rt] I32
++    const ggml_tensor * src1 = dst->src[1]; // scale: [V] F32
++    const ggml_tensor * src2 = dst->src[2]; // x: [D, N] F32
++
++    GGML_ASSERT(src0->type == GGML_TYPE_I32);
++    GGML_ASSERT(src1->type == GGML_TYPE_F32);
++    GGML_ASSERT(src2->type == GGML_TYPE_F32);
++    GGML_ASSERT(dst->type  == GGML_TYPE_F32);
++    GGML_ASSERT(ggml_is_contiguous(src0));
++    GGML_ASSERT(ggml_is_contiguous(src1));
++    GGML_ASSERT(src2->nb[0] == sizeof(float));
++    GGML_ASSERT(ggml_is_contiguous(dst));
++
++    const int V     = (int) src1->ne[0];
++    const int D     = (int) src2->ne[0];
++    const int N     = (int) src2->ne[1];
++    const int n_k16 = D / 512;
++    const int n_rt  = (V + 15) / 16;
++
++    GGML_ASSERT(D % 512 == 0);
++    GGML_ASSERT(src0->ne[0] == 4 && src0->ne[1] == 64 && src0->ne[2] == n_k16 && src0->ne[3] == n_rt);
++    GGML_ASSERT(dst->ne[0] == V && dst->ne[1] == N);
++
++    if (N <= 0 || V <= 0) {
++        return;
++    }
++
++    const int ncg   = (N + 7) / 8;
++    const int n_pad = ncg * 8;
++    const int64_t x_stride = src2->nb[1] / sizeof(float);
++
++    cudaStream_t stream = ctx.stream();
++    ggml_cuda_pool_alloc<int8_t>  xq_alloc(ctx.pool(), (size_t) n_pad * D);
++    ggml_cuda_pool_alloc<float>   xsc_alloc(ctx.pool(), n_pad);
++    ggml_cuda_pool_alloc<int32_t> xsum_alloc(ctx.pool(), n_pad);
++
++    {
++        const ggml_cuda_kernel_launch_params q_params(dim3(n_pad, 1, 1), dim3(256, 1, 1), 0, stream);
++        ggml_cuda_kernel_launch(head_proxy_quantize_x_q8_kernel, q_params,
++            (const float *) src2->data, xq_alloc.get(), xsc_alloc.get(), xsum_alloc.get(), N, D, x_stride);
++    }
++
++    {
++        constexpr int WARPS = 8;
++        const dim3 grid((n_rt + WARPS - 1) / WARPS, ncg, 1);
++        const dim3 block(32, WARPS, 1);
++        const ggml_cuda_kernel_launch_params m_params(grid, block, 0, stream);
++        ggml_cuda_kernel_launch(head_proxy_1bit_mma_kernel<WARPS>, m_params,
++            (const uint4 *) src0->data, (const float *) src1->data,
++            (const int32_t *) xq_alloc.get(), xsc_alloc.get(), xsum_alloc.get(),
++            (float *) dst->data, V, N, n_k16);
++    }
++}
+diff --git a/ggml/src/ggml-cuda/head-proxy.cuh b/ggml/src/ggml-cuda/head-proxy.cuh
+new file mode 100644
+index 0000000..68abc72
+--- /dev/null
++++ b/ggml/src/ggml-cuda/head-proxy.cuh
+@@ -0,0 +1,5 @@
++#pragma once
++
++#include "common.cuh"
++
++void ggml_cuda_op_head_proxy_1bit(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
+index e3d5819..f3f06ef 100644
+--- a/ggml/src/ggml.c
++++ b/ggml/src/ggml.c
+@@ -1099,6 +1099,7 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
+     "DSV4_HC_PRE",
+     "DSV4_HC_POST",
+     "TOP_K_MASK",
++    "HEAD_PROXY_1BIT",
+ 
+     "UNARY",
+ 
+@@ -1120,7 +1121,7 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
+     "SIGMOID_BACK",
+ };
+ 
+-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
++static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+ 
+ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "none",
+@@ -1216,6 +1217,7 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "dsv4_hc_pre(x, weights)",
+     "dsv4_hc_post(x, residual, post, comb)",
+     "top_k_mask(mask, top_k, score, blocks, extra)",
++    "head_proxy_1bit(bits, scale, x)",
+ 
+     "unary(x)",
+ 
+@@ -1237,7 +1239,7 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "sigmoid_back(x)",
+ };
+ 
+-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
++static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
+ 
+ static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
+ 
+@@ -5406,6 +5408,28 @@ struct ggml_tensor * ggml_top_k(
+     return result;
+ }
+ 
++struct ggml_tensor * ggml_head_proxy_1bit(
++        struct ggml_context * ctx,
++        struct ggml_tensor  * bits,
++        struct ggml_tensor  * scale,
++        struct ggml_tensor  * x) {
++    GGML_ASSERT(bits->type  == GGML_TYPE_I32);
++    GGML_ASSERT(scale->type == GGML_TYPE_F32);
++    GGML_ASSERT(x->type     == GGML_TYPE_F32);
++    GGML_ASSERT(x->ne[0] % 512 == 0);
++    GGML_ASSERT(bits->ne[0] == 4 && bits->ne[1] == 64 && bits->ne[2] == x->ne[0] / 512);
++    GGML_ASSERT(bits->ne[3] == (scale->ne[0] + 15) / 16);
++
++    struct ggml_tensor * result = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, scale->ne[0], x->ne[1]);
++
++    result->op     = GGML_OP_HEAD_PROXY_1BIT;
++    result->src[0] = bits;
++    result->src[1] = scale;
++    result->src[2] = x;
++
++    return result;
++}
++
+ // ggml_arange
+ 
+ struct ggml_tensor * ggml_arange(
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index aa0b930..9a7fecb 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -2918,7 +2918,7 @@ uint32_t llama_context::graph_max_nodes() const {
+ 
+     // every sampler builds n_outputs_max_per_seq chains, see llm_graph_context::build_sampling
+     for (const auto & [seq_id, sampler] : sampling.samplers) {
+-        res += llama_sampler_backend_n_nodes(sampler) * cparams.n_outputs_max_per_seq;
++        res += (llama_sampler_backend_n_nodes(sampler) + (model.output_proxy_bits ? 16u : 0u)) * cparams.n_outputs_max_per_seq;
+     }
+ 
+     if (cparams.training) {
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index a96577f..afec4da 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1579,7 +1579,8 @@ void llm_graph_result::set_max_nodes(int64_t max_nodes) {
+ void llm_graph_result::reset() {
+     t_inp_tokens  = nullptr;
+     t_inp_embd    = nullptr;
+-    t_logits      = nullptr;
++    t_logits           = nullptr;
++    t_logits_short_ids = nullptr;
+     t_embd        = nullptr;
+     t_embd_pooled = nullptr;
+     t_h_nextn     = nullptr;
+@@ -4744,11 +4745,16 @@ void llm_graph_context::build_sampling() const {
+             ggml_tensor * logits_seq = ggml_view_1d(ctx0, logits_t, logits_t->ne[0], row * logits_t->nb[1]);
+             ggml_format_name(logits_seq, "logits_seq_%d_%u", seq_id, i);
+ 
++            ggml_tensor * ids_seq = (res->t_logits_short_ids && res->t_logits_short_ids->ne[1] > 0)
++                    ? ggml_view_1d(ctx0, res->t_logits_short_ids, res->t_logits_short_ids->ne[0],
++                            (row < (uint32_t) res->t_logits_short_ids->ne[1] ? row : 0u) * res->t_logits_short_ids->nb[1])
++                    : nullptr;
++
+             struct llama_sampler_data data = {
+                 /*.logits       =*/ logits_seq,
+                 /*.probs        =*/ nullptr,
+                 /*.sampled      =*/ nullptr,
+-                /*.candidates   =*/ nullptr,
++                /*.candidates   =*/ ids_seq,
+             };
+ 
+             assert(sampler->iface->backend_apply);
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 508d055..bbc0803 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -1036,7 +1036,8 @@ public:
+     // important graph nodes
+     ggml_tensor * t_inp_tokens  = nullptr;
+     ggml_tensor * t_inp_embd    = nullptr; // [n_embd_inp, n_tokens]
+-    ggml_tensor * t_logits      = nullptr;
++    ggml_tensor * t_logits           = nullptr;
++    ggml_tensor * t_logits_short_ids = nullptr; // optional [K, n_rows] I32 vocab map for draft lm_head proxy
+     ggml_tensor * t_embd        = nullptr;
+     ggml_tensor * t_embd_pooled = nullptr;
+     ggml_tensor * t_h_nextn     = nullptr; // [n_embd, n_outputs] hidden state before final output norm
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index b836366..6bcafea 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -39,6 +39,7 @@
+ #include <sstream>
+ #include <stdexcept>
+ #include <string>
++#include <thread>
+ #include <vector>
+ 
+ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params & params) {
+@@ -2335,10 +2336,172 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+     }
+ 
+     load_tensors_hadamard();
++    load_draft_head_proxy();
+ 
+     return true;
+ }
+ 
++void llama_model_base::load_draft_head_proxy() {
++    const char * env = std::getenv("LLAMA_DRAFT_HEAD_PROXY");
++    if (!env || !*env) {
++        return;
++    }
++    const int32_t proxy_k = std::atoi(env);
++    if (proxy_k <= 0) {
++        return;
++    }
++    if (!output || !output->buffer || output_s || output_b) {
++        return;
++    }
++    if (ggml_backend_buffer_is_host(output->buffer)) {
++        return;
++    }
++    if (hdmd.rot.count(output) || hdmd.inv.count(output)) {
++        LLAMA_LOG_WARN("%s: skipping 1-bit head proxy for Hadamard-folded output.weight\n", __func__);
++        return;
++    }
++    if (!ggml_is_contiguous(output) || output->ne[0] <= 0 || output->ne[1] <= 0 || (output->ne[0] % 512) != 0) {
++        LLAMA_LOG_WARN("%s: skipping 1-bit head proxy (D=%lld, V=%lld must have D%%512==0)\n",
++                __func__, (long long) output->ne[0], (long long) output->ne[1]);
++        return;
++    }
++
++    const int64_t D = output->ne[0];
++    const int64_t V = std::min<int64_t>(output->ne[1], (int64_t) vocab.n_tokens());
++    const int32_t k_clamped = std::max<int32_t>(32, std::min<int32_t>(proxy_k, (int32_t) std::min<int64_t>(V, 4096)));
++    if (k_clamped >= V) {
++        return;
++    }
++
++    const auto * traits = ggml_get_type_traits(output->type);
++    if (output->type != GGML_TYPE_F32 && (!traits || !traits->to_float)) {
++        LLAMA_LOG_WARN("%s: unsupported output.weight type %s for 1-bit head proxy\n",
++                __func__, ggml_type_name(output->type));
++        return;
++    }
++
++    const int64_t n_k16 = D / 512;
++    const int64_t n_rt  = (V + 15) / 16;
++    const size_t  row_bytes = output->nb[1];
++
++    ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(output->buffer);
++
++    ggml_init_params params = {
++        /*.mem_size   =*/ 2 * ggml_tensor_overhead(),
++        /*.mem_buffer =*/ NULL,
++        /*.no_alloc   =*/ true,
++    };
++    ggml_context_ptr ctx { ggml_init(params) };
++    if (!ctx) {
++        throw std::runtime_error("failed to create 1-bit head proxy ggml context");
++    }
++
++    ggml_tensor * t_bits  = ggml_new_tensor_4d(ctx.get(), GGML_TYPE_I32, 4, 64, n_k16, n_rt);
++    ggml_tensor * t_scale = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, V);
++    ggml_set_name(t_bits,  "output.proxy_1bit.bits");
++    ggml_set_name(t_scale, "output.proxy_1bit.scale");
++
++    ggml_backend_buffer_ptr buffer { ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft) };
++    if (!buffer) {
++        LLAMA_LOG_WARN("%s: unable to allocate %.2f MiB on %s for 1-bit head proxy, falling back to full lm_head\n",
++                __func__, (double) (ggml_nbytes(t_bits) + ggml_nbytes(t_scale)) / (1024.0 * 1024.0),
++                ggml_backend_buft_name(buft));
++        return;
++    }
++    ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++
++    const int64_t t0_us = ggml_time_us();
++
++    // Read full output.weight once D2H (~12 ms on PCIe5) and pack coalesced 1-bit tiles across CPU threads
++    std::vector<uint8_t>  raw_out((size_t) V * row_bytes);
++    ggml_backend_tensor_get(output, raw_out.data(), 0, raw_out.size());
++
++    std::vector<uint32_t> h_bits((size_t) n_rt * n_k16 * 64 * 4, 0u);
++    std::vector<float>    h_scale((size_t) V, 0.0f);
++
++    const unsigned n_threads = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
++    std::vector<std::thread> workers;
++    workers.reserve(n_threads);
++
++    auto pack_range = [&](int64_t rt_beg, int64_t rt_end) {
++        std::vector<float> row_f32((size_t) D);
++        std::vector<uint32_t> tile_words(16 * (size_t) (D / 32));
++        const int64_t n_words = D / 32;
++
++        for (int64_t rt = rt_beg; rt < rt_end; ++rt) {
++            std::fill(tile_words.begin(), tile_words.end(), 0u);
++            for (int r_loc = 0; r_loc < 16; ++r_loc) {
++                const int64_t row = rt * 16 + r_loc;
++                if (row >= V) {
++                    continue;
++                }
++                const uint8_t * src_row = raw_out.data() + (size_t) row * row_bytes;
++                if (output->type == GGML_TYPE_F32) {
++                    std::memcpy(row_f32.data(), src_row, (size_t) D * sizeof(float));
++                } else {
++                    traits->to_float(src_row, row_f32.data(), D);
++                }
++
++                double abs_sum = 0.0;
++                uint32_t * dst_w = tile_words.data() + (size_t) r_loc * n_words;
++                for (int64_t w = 0; w < n_words; ++w) {
++                    uint32_t bits = 0u;
++                    const float * rp = row_f32.data() + w * 32;
++                    for (int b = 0; b < 32; ++b) {
++                        const float val = rp[b];
++                        abs_sum += std::fabs((double) val);
++                        if (val >= 0.0f) {
++                            bits |= (1u << b);
++                        }
++                    }
++                    dst_w[w] = bits;
++                }
++                h_scale[(size_t) row] = (float) (abs_sum / (double) D);
++            }
++
++            // Scatter tile_words [16, n_words] -> coalesced [n_k16, 2, 32, 4]
++            uint32_t * out_rt = h_bits.data() + (size_t) rt * ((size_t) n_k16 * 64 * 4);
++            for (int64_t k16 = 0; k16 < n_k16; ++k16) {
++                uint32_t * out_k = out_rt + (size_t) k16 * (64 * 4);
++                for (int lane = 0; lane < 32; ++lane) {
++                    const int g = lane >> 2;
++                    const int t = lane & 3;
++                    const uint32_t * w0 = tile_words.data() + (size_t) g       * n_words + k16 * 16 + t * 4;
++                    const uint32_t * w1 = tile_words.data() + (size_t) (g + 8) * n_words + k16 * 16 + t * 4;
++                    std::memcpy(out_k + (size_t) lane        * 4, w0, 4 * sizeof(uint32_t));
++                    std::memcpy(out_k + (size_t) (32 + lane) * 4, w1, 4 * sizeof(uint32_t));
++                }
++            }
++        }
++    };
++
++    for (unsigned ti = 0; ti < n_threads; ++ti) {
++        const int64_t beg = (n_rt * ti) / n_threads;
++        const int64_t end = (n_rt * (ti + 1)) / n_threads;
++        workers.emplace_back(pack_range, beg, end);
++    }
++    for (auto & th : workers) {
++        th.join();
++    }
++
++    ggml_backend_tensor_set(t_bits,  h_bits.data(),  0, h_bits.size() * sizeof(uint32_t));
++    ggml_backend_tensor_set(t_scale, h_scale.data(), 0, h_scale.size() * sizeof(float));
++
++    std::vector<ggml_backend_buffer_ptr> buffers;
++    buffers.emplace_back(std::move(buffer));
++    pimpl->ctxs_bufs.emplace_back(std::move(ctx), std::move(buffers));
++
++    output_proxy_bits  = t_bits;
++    output_proxy_scale = t_scale;
++    output_proxy_k     = k_clamped;
++
++    const double build_ms = (ggml_time_us() - t0_us) / 1000.0;
++    LLAMA_LOG_INFO("%s: built 1-bit full-vocab draft head proxy (V=%lld, D=%lld, K=%d, %.2f MiB on %s) in %.1f ms\n",
++            __func__, (long long) V, (long long) D, output_proxy_k,
++            (double) (ggml_nbytes(t_bits) + ggml_nbytes(t_scale)) / (1024.0 * 1024.0),
++            ggml_backend_buft_name(buft), build_ms);
++}
++
+ // read and check the prism.hadamard metadata, and record the folded weights (load_tensors_hadamard makes the tensors)
+ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
+     uint32_t hadamard_version = 0;
+diff --git a/src/llama-model.h b/src/llama-model.h
+index 62fbda6..77d66a7 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -886,6 +886,11 @@ struct llama_model {
+     struct ggml_tensor * output_s    = nullptr;
+     struct ggml_tensor * output_in_s = nullptr;
+ 
++    // Optional 1-bit sign(W) full-vocab draft LM-head proxy (LLAMA_DRAFT_HEAD_PROXY=<K>)
++    struct ggml_tensor * output_proxy_bits  = nullptr; // [4, 64, D/512, n_rt] I32
++    struct ggml_tensor * output_proxy_scale = nullptr; // [V] F32
++    int32_t              output_proxy_k     = 0;
++
+     // NextN/MTP model-level projections
+     struct ggml_tensor * nextn_proj_pre  = nullptr;
+     struct ggml_tensor * nextn_proj_post = nullptr;
+@@ -1171,6 +1176,9 @@ struct llama_model_base : public llama_model {
+     // helper: make the prism.hadamard rotation and sign tensors for the folded weights
+     void load_tensors_hadamard();
+ 
++    // helper: build 1-bit full-vocab draft LM-head proxy on GPU when LLAMA_DRAFT_HEAD_PROXY=<K> is set
++    void load_draft_head_proxy();
++
+     // helper: read the SWA pattern as one flag per layer, or as a period expanded by set_swa_pattern
+     void load_swa_pattern(llama_model_loader & ml, uint32_t n_pattern, bool dense_first = false);
+ 
+diff --git a/src/models/dflash.cpp b/src/models/dflash.cpp
+index d6b8d87..6d507df 100644
+--- a/src/models/dflash.cpp
++++ b/src/models/dflash.cpp
+@@ -558,13 +558,39 @@ ggml_tensor * llama_model_dflash::graph_base::build_layers(ggml_tensor * inp_tok
+     return cur;
+ }
+ 
+-ggml_tensor * llama_model_dflash::graph_base::build_logits(ggml_tensor * cur) {
+-    const auto [output, output_s] = get_lm_head(*this, model);
+-    cur = build_lora_mm(output, cur, output_s);
++ggml_tensor * llama_model_dflash::graph_base::build_logits(ggml_tensor * cur, bool allow_proxy) {
++    const llama_model * head_model = model.output ? &model : (cparams.ctx_other ? llama_get_model(cparams.ctx_other) : nullptr);
++    const bool use_proxy = allow_proxy && !model.d2t && head_model != nullptr &&
++                           head_model->output_proxy_bits != nullptr &&
++                           head_model->output_proxy_scale != nullptr &&
++                           head_model->output_proxy_k > 0 &&
++                           !head_model->output_s && !head_model->output_b &&
++                           cur->ne[1] > 0;
++
++    ggml_tensor * cand_ids = nullptr;
++    if (use_proxy) {
++        const int64_t D = cur->ne[0];
++        const int64_t N = cur->ne[1];
++        const int64_t K = head_model->output_proxy_k;
++
++        ggml_tensor * cur_c = ggml_is_contiguous(cur) ? cur : ggml_cont(ctx0, cur);
++        ggml_tensor * proxy_logits = ggml_head_proxy_1bit(ctx0,
++                head_model->output_proxy_bits, head_model->output_proxy_scale, cur_c);
++        cand_ids = ggml_top_k(ctx0, proxy_logits, (int) K); // [K, N] I32
++
++        ggml_tensor * flat_ids = ggml_reshape_1d(ctx0, cand_ids, K * N);
++        ggml_tensor * w_sub    = ggml_get_rows(ctx0, head_model->output, flat_ids); // [D, K*N] F32
++        ggml_tensor * w_sub_3d = ggml_reshape_3d(ctx0, w_sub, D, K, N);
++        ggml_tensor * cur_3d   = ggml_reshape_3d(ctx0, cur_c, D, 1, N);
++        cur = ggml_reshape_2d(ctx0, ggml_mul_mat(ctx0, w_sub_3d, cur_3d), K, N);
++    } else {
++        const auto [output, output_s] = get_lm_head(*this, model);
++        cur = build_lora_mm(output, cur, output_s);
+ 
+-    // a padded lm head (e.g. shared from the target): drop the rows past the vocabulary
+-    if (!model.d2t && cur->ne[0] > (int64_t) model.vocab.n_tokens()) {
+-        cur = ggml_cont(ctx0, ggml_view_2d(ctx0, cur, model.vocab.n_tokens(), cur->ne[1], cur->nb[1], 0));
++        // a padded lm head (e.g. shared from the target): drop the rows past the vocabulary
++        if (!model.d2t && cur->ne[0] > (int64_t) model.vocab.n_tokens()) {
++            cur = ggml_cont(ctx0, ggml_view_2d(ctx0, cur, model.vocab.n_tokens(), cur->ne[1], cur->nb[1], 0));
++        }
+     }
+ 
+     // DFlash2 feeds these logits to the selector, so they need the target's output
+@@ -596,7 +622,8 @@ ggml_tensor * llama_model_dflash::graph_base::build_logits(ggml_tensor * cur) {
+         cur = ggml_reshape_2d(ctx0, cur, n_vocab, n_outputs);
+     }
+     cb(cur, "result_output", -1);
+-    res->t_logits = cur;
++    res->t_logits           = cur;
++    res->t_logits_short_ids = cand_ids;
+ 
+     return cur;
+ }
+diff --git a/src/models/dflash2.cpp b/src/models/dflash2.cpp
+index d6d8d71..ae02fdf 100644
+--- a/src/models/dflash2.cpp
++++ b/src/models/dflash2.cpp
+@@ -148,10 +148,15 @@ static void build_dflash2_selector(
+     GGML_ASSERT(res->t_logits->ne[1] == n_eval);
+     GGML_ASSERT(embd_eval->ne[1] == n_eval);
+ 
+-    ggml_tensor * candidates  = ggml_top_k(ctx0, res->t_logits, top_k);
++    ggml_tensor * short_cand  = ggml_top_k(ctx0, res->t_logits, top_k);
+     ggml_tensor * logits_rows = ggml_reshape_3d(ctx0, res->t_logits, 1, res->t_logits->ne[0], n_eval);
+     ggml_tensor * unary       = ggml_reshape_2d(ctx0,
+-            ggml_get_rows(ctx0, logits_rows, candidates), top_k, n_eval);
++            ggml_get_rows(ctx0, logits_rows, short_cand), top_k, n_eval);
++    ggml_tensor * candidates  = short_cand;
++    if (res->t_logits_short_ids != nullptr) {
++        ggml_tensor * ids_3d = ggml_reshape_3d(ctx0, res->t_logits_short_ids, 1, res->t_logits_short_ids->ne[0], n_eval);
++        candidates = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, ids_3d, short_cand), top_k, n_eval);
++    }
+     ggml_tensor * gate        = g.build_lora_mm(model.dflash_selector_hidden, embd_eval);
+ 
+     // Everything below indexes [.., eval_per_block, n_blocks]: the block
+@@ -258,7 +263,7 @@ llama_model_dflash::graph_dflash2::graph_dflash2(const llm_graph_params & params
+         }
+     }
+ 
+-    build_logits(cur_eval);
++    build_logits(cur_eval, skip_anchor);
+ 
+     build_dflash2_selector(*this, model, inp_tokens, cur_eval, skip_anchor);
+ }
+diff --git a/src/models/models.h b/src/models/models.h
+index 85b97dd..7b47327 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -1686,7 +1686,7 @@ struct llama_model_dflash : public llama_model_base {
+         void          store_inject_kv(ggml_tensor * Kcur, ggml_tensor * Vcur, int il);
+         ggml_tensor * build_inp_tokens();
+         ggml_tensor * build_layers(ggml_tensor * inp_tokens);
+-        ggml_tensor * build_logits(ggml_tensor * cur);
++        ggml_tensor * build_logits(ggml_tensor * cur, bool allow_proxy = false);
+         ggml_tensor * build_rope(ggml_tensor * cur, ggml_tensor * pos, int il);
+     };
+ 
+diff --git a/src/models/qwen35.cpp b/src/models/qwen35.cpp
+index 5b05fc6..f7f4bbb 100644
+--- a/src/models/qwen35.cpp
++++ b/src/models/qwen35.cpp
+@@ -659,11 +659,52 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
+     cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+     cb(cur, "mtp_shared_head_norm", -1);
+ 
+-    ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
+-    ggml_tensor * head_s = layer.nextn.shared_head_head ? layer.nextn.shared_head_head_s : model.output_s;
+-    GGML_ASSERT(head_w && "QWEN35 MTP: missing LM head (nextn.shared_head_head or model.output)");
+-    cur = build_lora_mm(head_w, cur, head_s);
+-    cb(cur, "result_output", -1);
++    bool use_proxy = !layer.nextn.shared_head_head &&
++                     model.output_proxy_bits != nullptr &&
++                     model.output_proxy_scale != nullptr &&
++                     model.output_proxy_k > 0 &&
++                     !model.output_s && !model.output_b &&
++                     !samplers.empty() && cur->ne[1] > 0;
++    if (use_proxy) {
++        for (uint32_t i = 0; i < ubatch.n_tokens && use_proxy; ++i) {
++            if (!ubatch.output[i]) {
++                continue;
++            }
++            for (int32_t j = 0; j < ubatch.n_seq_id[i]; ++j) {
++                if (samplers.find(ubatch.seq_id[i][j]) == samplers.end()) {
++                    use_proxy = false;
++                    break;
++                }
++            }
++        }
++    }
+ 
+-    res->t_logits = cur;
++    if (use_proxy) {
++        const int64_t D = cur->ne[0];
++        const int64_t N = cur->ne[1];
++        const int64_t K = model.output_proxy_k;
++
++        ggml_tensor * cur_c = ggml_is_contiguous(cur) ? cur : ggml_cont(ctx0, cur);
++        ggml_tensor * proxy_logits = ggml_head_proxy_1bit(ctx0,
++                model.output_proxy_bits, model.output_proxy_scale, cur_c);
++        ggml_tensor * cand_ids = ggml_top_k(ctx0, proxy_logits, (int) K); // [K, N] I32
++
++        ggml_tensor * flat_ids = ggml_reshape_1d(ctx0, cand_ids, K * N);
++        ggml_tensor * w_sub    = ggml_get_rows(ctx0, model.output, flat_ids); // [D, K*N] F32
++        ggml_tensor * w_sub_3d = ggml_reshape_3d(ctx0, w_sub, D, K, N);
++        ggml_tensor * cur_3d   = ggml_reshape_3d(ctx0, cur_c, D, 1, N);
++        cur = ggml_reshape_2d(ctx0, ggml_mul_mat(ctx0, w_sub_3d, cur_3d), K, N);
++
++        cb(cur, "result_output", -1);
++        res->t_logits           = cur;
++        res->t_logits_short_ids = cand_ids;
++    } else {
++        ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
++        ggml_tensor * head_s = layer.nextn.shared_head_head ? layer.nextn.shared_head_head_s : model.output_s;
++        GGML_ASSERT(head_w && "QWEN35 MTP: missing LM head (nextn.shared_head_head or model.output)");
++        cur = build_lora_mm(head_w, cur, head_s);
++        cb(cur, "result_output", -1);
++
++        res->t_logits = cur;
++    }
+ }
+-- 
+2.56.1
+

@@ -1,7 +1,7 @@
 From 7c3f44998000fa7f15f77afc4b19efb2be76646e Mon Sep 17 00:00:00 2001
 From: para <para@localhost>
 Date: Fri, 27 Nov 2026 16:27:20 +0100
-Subject: [PATCH 2/6] ggml-cuda: half-LUT LDG.E.64 + warp shuffle for
+Subject: [PATCH 2/7] ggml-cuda: half-LUT LDG.E.64 + warp shuffle for
  IQ2/IQ3_XXS mmq-few decoders
 
 ---

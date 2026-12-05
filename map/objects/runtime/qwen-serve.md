@@ -3,8 +3,8 @@ type: object
 cluster: runtime
 universe: live
 status: verified
-verified_date: 2026-12-05
-verified_ref: 25b9181
+verified_date: 2026-12-06
+verified_ref: cf83ac0
 entity: bin/qwen-serve
 description: Unified 8-mode local serving launcher with live VRAM auto-fit, DDR5 cache, and 1-token warmup
 ---
@@ -23,7 +23,7 @@ Desktop GPU usage on this workstation fluctuates between `1.5` and `3.5 GiB` (Hy
 - 8 mode dispatchers with step-down context/`-ub`/`chunk_size` tiers (`bin/qwen-serve:87-249`)
 - DDR5 prompt/KV cache default `CACHE_RAM="12288"` passed as `--cache-ram` (Track B, `bin/qwen-serve:312`) or split 1/3 recurrent + 2/3 KV (`sysmem_kv_cache` / `sysmem_recurrent_cache`, Track A, `bin/qwen-serve:294-302`)
 - Track A live YAML mutation (`logs/active-tabby.yml`) forcing `web_ui: true` (`bin/qwen-serve:291`) and `EXL3_AUTOSPLIT_MARGIN_MB=96` (`bin/qwen-serve:309`)
-- Track B fixed `GGML_CUDA_FA_VEC_QUANT_MAX_Q=2` (`bin/qwen-serve:84,89,123,154,180`)
+- Track B fixed `GGML_CUDA_FA_VEC_QUANT_MAX_Q=2` and Phase 6 `LLAMA_DRAFT_HEAD_PROXY` (`256` on `fast`, `128` + `n=5` on `max-iq`/`llama-long`, `0` on `llama-256k` and tight-VRAM fallback, `bin/qwen-serve:84-185`)
 - Eager 1-token warmup check before printing Web UI (`http://127.0.0.1:8000/`) and OpenAI API (`/v1`) (`bin/qwen-serve:326-341`)
 
 Citations: `bin/qwen-serve:79-341`

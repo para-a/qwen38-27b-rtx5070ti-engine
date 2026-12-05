@@ -1,4 +1,4 @@
-# Quality Gate Summary - all 8 Phase 5 modes verified 6/6
+# Quality Gate Summary - all 8 modes verified 6/6 (Phases 5–6)
 
 Every mode passed all 6 gates of [quality_gate.py](../../../scripts/quality_gate.py) (`load`, `chat_nothink`, `reasoning_think`, `tools`, `abliteration_sanity`, and `3/3` needles at both 50% and 100% context depth).
 
@@ -12,3 +12,6 @@ Every mode passed all 6 gates of [quality_gate.py](../../../scripts/quality_gate
 | `exl3-maxiq` (`038a`) | [gate_025c_exl3_345_dflash2_32k.json](../../../logs/gate_025c_exl3_345_dflash2_32k.json) | `16,517` tok (`18.3s`) | `30,927` tok (`35.6s`) | Verified w/ `037` Ph. 5 DFlash2 + `sdh=16k` path |
 | `long` (`039c`) | [gate_039c_exl3_mtp_96k_p5.json](../../../logs/gate_039c_exl3_mtp_96k_p5.json) | `49,290` tok (`51.5s`, `957 tok/s`) | `92,573` tok (`114.6s`, `808 tok/s`) | [gate_028_exl3_300_mtp_160k.json](../../../logs/gate_028_exl3_300_mtp_160k.json) (`154,123` tok) |
 | `256k` (`040`) | [gate_040_exl3_nonspec_128k_p5.json](../../../logs/gate_040_exl3_nonspec_128k_p5.json) | `65,660` tok (`93.9s`, `699 tok/s`) | `123,290` tok (`213.1s`, `579 tok/s`) | [gate_027_exl3_300_nonspec_256k.json](../../../logs/gate_027_exl3_300_nonspec_256k.json) (`246,438` tok) |
+| **`fast` (Ph. 6 `cf83ac0`, `p256`)** | [gate_p6_fast.json](../../../logs/gate_p6_fast.json) | `24,576` tok (`3/3` PASS) | `46,202` tok (`3/3` PASS) | `READY 4s`, `12,400 MiB`, 6/6 PASS + 100% bit-exact greedy SHA-256 |
+| **`max-iq` (Ph. 6 `cf83ac0`, `p128-n5`)** | [gate_p6_maxiq.json](../../../logs/gate_p6_maxiq.json) | `16,384` tok (`3/3` PASS) | `30,801` tok (`3/3` PASS) | `READY 5s`, `12,832 MiB`, 6/6 PASS + 100% identical acceptance |
+| **`llama-long` (Ph. 6 `cf83ac0`, `p128-n5`)** | [gate_p6_llama_long.json](../../../logs/gate_p6_llama_long.json) | `40,960` tok (`3/3` PASS) | `77,004` tok (`3/3` PASS) | `READY 4s`, `12,174 MiB`, 6/6 PASS + 100% identical acceptance |

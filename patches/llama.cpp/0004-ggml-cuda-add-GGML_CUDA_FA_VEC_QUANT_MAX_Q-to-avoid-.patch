@@ -1,7 +1,7 @@
 From e351b4f0cbda8821a8a67c3c628862d298a21e5e Mon Sep 17 00:00:00 2001
 From: para <para@localhost>
 Date: Fri, 27 Nov 2026 16:57:54 +0100
-Subject: [PATCH 4/6] ggml-cuda: add GGML_CUDA_FA_VEC_QUANT_MAX_Q to avoid F16
+Subject: [PATCH 4/7] ggml-cuda: add GGML_CUDA_FA_VEC_QUANT_MAX_Q to avoid F16
  KV scratchpad on quantized KV
 
 ---
