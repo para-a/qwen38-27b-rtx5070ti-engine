@@ -7,7 +7,9 @@ Measured on **2026-11-27** inside frozen container `qwen38-engine` (`nvidia/cuda
 | Metric | Measured (Median) | Measured (Peak) | Datasheet / Notes |
 | :--- | ---: | ---: | :--- |
 | **GPU** | NVIDIA GeForce RTX 5070 Ti (`sm_120`, 70 SMs) | — | 15.5 GiB CUDA addressable; **14.21 GiB free** with Hyprland desktop |
-| **GDDR7 Copy Bandwidth** (512 MiB D2D) | **754.7 GB/s** | 765.1 GB/s | 84.2% of 896 GB/s spec @ 14,001 MHz |
+| **GDDR7 Copy Bandwidth** (512 MiB D2D, stock) | **754.7 GB/s** | 765.1 GB/s | 84.2% of 896 GB/s spec @ 14,001 MHz |
+| **GDDR7 Copy Bandwidth** (`+3000 MHz` mem OC, 2026-12-06) | **915.2 GB/s** | **927.3 GB/s** | **+21.3%**, `902.3 GB/s` worst of 150 runs (`0` bit errors, `16,801 MHz` CUDA P1 / `17,001 MHz` max, `3,007 MHz` SM, `43.6 °C`) |
+| **BF16 GEMV Read Bandwidth** (512 MiB, `+3000 MHz` OC) | **989.9 GB/s** | **997.3 GB/s** | 92.7% of 1,075.3 GB/s P1 spec (~1 TB/s) |
 | **BF16 GEMM (4096³)** | **97.39 TFLOPS** | 97.77 TFLOPS | 2827 MHz SM clock, 37 °C |
 | **BF16 GEMM (8192³)** | **96.47 TFLOPS** | 97.15 TFLOPS | <1% thermal/clock drop under sustained load |
 | **FP16 GEMM (4096³ / 8192³)** | **97.11 / 92.41 TFLOPS** | 97.62 / 95.83 TFLOPS | — |

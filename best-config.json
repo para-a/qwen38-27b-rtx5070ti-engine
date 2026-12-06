@@ -166,5 +166,21 @@
       "needle_tokens": 246438,
       "gate": "6/6 PASS"
     }
+  },
+  "overclock_rtx5070ti_mem3000": {
+    "clocks": "16,801 MHz CUDA P1 / 17,001 MHz max (+3000 MHz GDDR7), 2,985-3,007 MHz SM",
+    "gddr7_d2d_median_gbs": 915.2,
+    "gddr7_d2d_peak_gbs": 927.3,
+    "bf16_gemv_median_gbs": 989.9,
+    "fast_off_tok_s": 136.94,
+    "fast_off_python_tok_s": 226.32,
+    "fast_on_tok_s": 114.56,
+    "fast_prefill_4k_tok_s": 1874.6,
+    "maxiq_off_tok_s": 111.81,
+    "maxiq_prefill_4k_32k_tok_s": [1901.2, 1744.8],
+    "llama_long_off_tok_s": 115.25,
+    "llama_long_python_tok_s": 177.73,
+    "llama_256k_off_tok_s": 66.17,
+    "gate": "6/6 PASS (logs/gate_oc_fast.json)"
   }
 }
